@@ -75,6 +75,18 @@ Example:
 
 An invalid entry stops the build with an error that names the entry. The issuer must match the network the dashboard is built for (the testnet USDC issuer above is for testnet only).
 
+## npm peer-dependency compatibility
+
+The dashboard install commands currently use `--legacy-peer-deps` because the locked wallet dependency tree contains a known peer-dependency version conflict:
+
+- The application declares `@stellar/stellar-sdk` as `^16.4.1`.
+- `@creit.tech/stellar-wallets-kit@2.5.0` depends on `@trezor/connect-plugin-stellar@10.0.0-alpha.1`.
+- That Trezor Stellar plugin declares the peer requirement `@stellar/stellar-sdk@^13.3.0`, which does not include the application's version 16.x.
+
+With npm's strict peer-dependency resolution, a normal `npm install` or `npm ci` can fail with `ERESOLVE` for this incompatible peer range. The `--legacy-peer-deps` option tells npm to proceed without enforcing that peer constraint; it does not resolve or change the underlying version mismatch.
+
+For now, use the flag consistently for local installs and CI installs. Remove it only after the wallet/Trezor dependency chain is updated to declare a peer range compatible with the application's Stellar SDK version, and a clean install has been verified.
+
 ## Local development
 
 For the audit page, provide `TURSO_DATABASE_URL` and `TURSO_AUTH_TOKEN` in `.env.local`. Set `CRON_SECRET` there to call the local indexer endpoint with the same bearer authentication.
