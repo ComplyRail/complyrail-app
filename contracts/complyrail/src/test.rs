@@ -2527,6 +2527,54 @@ fn refund_batch_limits_enforced() {
     assert_eq!(active, Err(Ok(Error::ReceiverStillActive)));
 }
 
+#[test]
+fn refund_pending_for_vasp_zero_limit_returns_start_id() {
+    let t = setup();
+    let token = t.token.address.clone();
+    t.client
+        .submit_payment(&t.vasp_a, &t.vasp_b, &t.beneficiary, &token, &5_000, &None);
+    t.client.set_vasp_status(&t.vasp_b, &VaspStatus::Revoked, &s(&t.env, "test reason"));
+
+    let next = t.client.refund_pending_for_vasp(&t.vasp_b, &0, &0);
+    assert_eq!(next, 0);
+    assert_eq!(t.client.get_payment(&0).status, PaymentStatus::Pending);
+}
+
+#[test]
+fn refund_pending_for_vasp_start_past_end_returns_payment_count() {
+    let t = setup();
+    let token = t.token.address.clone();
+    t.client
+        .submit_payment(&t.vasp_a, &t.vasp_b, &t.beneficiary, &token, &5_000, &None);
+    t.client.set_vasp_status(&t.vasp_b, &VaspStatus::Revoked, &s(&t.env, "test reason"));
+
+    let next = t.client.refund_pending_for_vasp(&t.vasp_b, &5, &2);
+    assert_eq!(next, 1);
+    assert_eq!(t.client.get_payment(&0).status, PaymentStatus::Pending);
+}
+
+#[test]
+fn refund_pending_for_vasp_skips_released_payments_in_batch() {
+    let t = setup();
+    let token = t.token.address.clone();
+    // id 0 settles immediately (below threshold), ids 1 and 2 stay pending.
+    let released = t
+        .client
+        .submit_payment(&t.vasp_a, &t.vasp_b, &t.beneficiary, &token, &100, &None);
+    for _ in 0..2 {
+        t.client
+            .submit_payment(&t.vasp_a, &t.vasp_b, &t.beneficiary, &token, &5_000, &None);
+    }
+    t.client.set_vasp_status(&t.vasp_b, &VaspStatus::Revoked, &s(&t.env, "test reason"));
+
+    let next = t.client.refund_pending_for_vasp(&t.vasp_b, &0, &3);
+    assert_eq!(next, 3);
+    assert_eq!(t.client.get_payment(&released).status, PaymentStatus::Released);
+    assert_eq!(t.client.get_payment(&1).status, PaymentStatus::Rejected);
+    assert_eq!(t.client.get_payment(&2).status, PaymentStatus::Rejected);
+    assert_eq!(t.token.balance(&t.beneficiary), 100);
+}
+
 // ----- per-VASP escrow exposure cap (issue #34) ---------------------------
 
 #[test]
