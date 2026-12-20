@@ -26,21 +26,36 @@ jobs:
     env:
       ADMIN: ${{ inputs.admin }}
     steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+      - uses: stellar/stellar-cli@v30.0.1
+
+      # Real StrKey checksum validation (not just the G... shape), so a typo'd
+      # address is rejected before the contract is built.
       - name: Validate admin address
         run: |
           if [[ ! "$ADMIN" =~ ^G[A-Z2-7]{55}$ ]]; then
             echo "::error::admin must be a Stellar public key (56 chars, starts with G). Never paste a secret key (S...)."
             exit 1
           fi
+          npm install --legacy-peer-deps
+          node -e '
+            const { StrKey } = require("@stellar/stellar-sdk");
+            if (!StrKey.isValidEd25519PublicKey(process.env.ADMIN)) {
+              console.error("::error::admin failed Stellar StrKey checksum validation.");
+              process.exit(1);
+            }
+          '
 
-      - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.99.1
         with:
           targets: wasm32v1-none
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: contracts/complyrail
-      - uses: stellar/stellar-cli@v30.0.1
 
       - name: Build
         working-directory: contracts/complyrail
