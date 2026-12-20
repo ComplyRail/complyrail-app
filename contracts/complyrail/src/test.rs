@@ -3921,6 +3921,53 @@ fn untouched_default_payment_stays_live_until_expiry() {
     assert_eq!(t.client.get_payment(&id).status, PaymentStatus::Reclaimed);
 }
 
+// ----- storage TTL: thresholds must survive the storage horizon ------------
+
+/// Remaining live ledgers of a stored threshold rule.
+fn threshold_ttl(env: &Env, contract: &Address, asset: &Address, jurisdiction: &String) -> u32 {
+    env.as_contract(contract, || {
+        env.storage()
+            .persistent()
+            .get_ttl(&DataKey::Threshold(asset.clone(), jurisdiction.clone()))
+    })
+}
+
+#[test]
+fn threshold_survives_the_storage_horizon() {
+    let t = setup(); // setup() sets US = 3_000
+    let a = t.token.address.clone();
+    let us = s(&t.env, "US");
+    t.client.set_threshold(&a, &us, &4_000);
+    assert_eq!(t.client.get_threshold(&a, &us), 4_000);
+
+    // Let the whole storage horizon pass without a single write.
+    for _ in 0..(BUMP_AMOUNT / 17_280) {
+        advance_one_day(&t.env);
+    }
+
+    // The rule is still live and still answers lookups.
+    assert!(threshold_ttl(&t.env, &t.client.address, &a, &us) > 0);
+    assert_eq!(t.client.get_threshold(&a, &us), 4_000);
+    let rules = t.client.list_thresholds();
+    assert_eq!(rules.len(), 1);
+    assert_eq!(rules.get(0).unwrap(), (a, us, 4_000));
+}
+
+#[test]
+fn wildcard_threshold_survives_the_storage_horizon() {
+    let t = setup();
+    let a = t.token.address.clone();
+    let star = s(&t.env, "*");
+    t.client.set_threshold(&a, &star, &1_000);
+
+    for _ in 0..(BUMP_AMOUNT / 17_280) {
+        advance_one_day(&t.env);
+    }
+
+    assert!(threshold_ttl(&t.env, &t.client.address, &a, &star) > 0);
+    assert_eq!(t.client.get_threshold(&a, &s(&t.env, "SG")), 1_000);
+}
+
 // ----- audit: actor on release / reject events -----------------------------
 
 // `events().all()` only reports the most recent invocation, so each assertion
