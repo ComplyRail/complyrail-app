@@ -1662,6 +1662,17 @@ impl ComplyRail {
         p.ivms_version = Some(ivms_version.clone());
         p.attested_at = Some(now);
         save_payment(&env, &p);
+        // The reverse lookup follows the current hash only: the superseded
+        // hash stops resolving, and the new hash is claimed if unowned.
+        let old_key = DataKey::AttestationOwner(old_hash.clone());
+        if env.storage().persistent().get(&old_key) == Some(payment_id) {
+            env.storage().persistent().remove(&old_key);
+        }
+        let new_key = DataKey::AttestationOwner(attestation_hash.clone());
+        if !env.storage().persistent().has(&new_key) {
+            env.storage().persistent().set(&new_key, &payment_id);
+            bump_persistent(&env, &new_key);
+        }
         AttestationAmended {
             id: payment_id,
             old_hash,
@@ -1937,8 +1948,9 @@ impl ComplyRail {
         page_of(&env, &ids, start, limit)
     }
 
-    /// The payment that first recorded `attestation_hash`, if any. Lets a VASP
-    /// that holds an IVMS101 payload find the payment it belongs to.
+    /// The payment whose *current* attestation hash is `attestation_hash`, if
+    /// any. Lets a VASP that holds an IVMS101 payload find the payment it
+    /// belongs to. A hash superseded by `amend_attestation` no longer resolves.
     pub fn find_payment_by_attestation(env: Env, attestation_hash: BytesN<32>) -> Option<u64> {
         let key = DataKey::AttestationOwner(attestation_hash);
         let id: Option<u64> = env.storage().persistent().get(&key);
