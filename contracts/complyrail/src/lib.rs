@@ -1648,6 +1648,9 @@ impl ComplyRail {
         let mut p = load_payment(&env, payment_id)?;
         p.from_vasp.require_auth();
         require_open(&p)?;
+        if env.ledger().timestamp() >= p.expires_at {
+            return Err(Error::PaymentExpired);
+        }
         if p.acknowledged_at.is_some() {
             return Err(Error::AlreadyAcknowledged);
         }

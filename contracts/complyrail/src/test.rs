@@ -1004,6 +1004,26 @@ fn amend_is_blocked_after_acknowledgement() {
 }
 
 #[test]
+fn amend_at_expiry_is_refused() {
+    let t = setup();
+    let id = submit_held(&t);
+    t.client
+        .submit_attestation(&id, &key(&t.env, 7), &s(&t.env, "IVMS101.2023"));
+    let expires_at = t.client.get_payment(&id).expires_at;
+    t.env.ledger().set_timestamp(expires_at);
+    assert_eq!(
+        t.client
+            .try_amend_attestation(&id, &key(&t.env, 9), &s(&t.env, "IVMS101.2025")),
+        Err(Ok(Error::PaymentExpired))
+    );
+    // the original attestation is unchanged
+    assert_eq!(
+        t.client.get_payment(&id).attestation_hash,
+        Some(key(&t.env, 7))
+    );
+}
+
+#[test]
 fn amend_is_signed_by_originator() {
     let t = setup();
     let id = t.client.submit_payment(
