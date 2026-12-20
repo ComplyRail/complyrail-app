@@ -11,6 +11,28 @@ use soroban_sdk::{
     Address, BytesN, Env, Event, IntoVal, String, TryFromVal, Val,
 };
 
+/// Mutating entry points that legitimately emit no events.
+///
+/// `__constructor` runs at deploy time and only seeds storage; `admin` and
+/// `pending_admin` are read-only views. Everything else that changes state
+/// must publish at least one event.
+const NO_EVENT_ALLOWLIST: &[&str] = &["__constructor", "admin", "pending_admin"];
+
+/// Asserts that `f` (a call to a mutating entry point) emits at least one
+/// event, unless the entry point is explicitly allowlisted.
+fn assert_emits_event(env: &Env, entry_point: &str, f: impl FnOnce()) {
+    let before = env.events().all().events().len();
+    f();
+    let after = env.events().all().events().len();
+    if NO_EVENT_ALLOWLIST.contains(&entry_point) {
+        return;
+    }
+    assert!(
+        after > before,
+        "entry point `{entry_point}` changed state but emitted no event"
+    );
+}
+
 struct Setup<'a> {
     env: Env,
     client: ComplyRailClient<'a>,
