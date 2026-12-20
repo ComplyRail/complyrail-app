@@ -152,6 +152,9 @@ pub enum Error {
     /// The originating VASP already has the maximum number of held payments open.
     OpenLimitReached = 30,
     InvalidLimit = 31,
+    /// The constructor was given the same address for `admin` and
+    /// `threshold_admin`; the two roles must be separate keys.
+    SameAdmin = 39,
 }
 
 /// Upper bound on the reason attached to a status change, in bytes.
@@ -946,6 +949,9 @@ impl ComplyRail {
         threshold_admin: Address,
         payment_ttl: Option<u64>,
     ) {
+        if admin == threshold_admin {
+            panic_with_error!(&env, Error::SameAdmin);
+        }
         let ttl = payment_ttl.unwrap_or(DEFAULT_PAYMENT_TTL);
         if ttl > MAX_CONSTRUCTOR_TTL {
             panic_with_error!(&env, Error::InvalidTtl);

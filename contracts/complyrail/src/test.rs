@@ -158,6 +158,14 @@ fn constructor_rejects_u64_max_ttl() {
 }
 
 #[test]
+#[should_panic(expected = "Error(Contract, #39)")]
+fn constructor_rejects_same_admin_and_threshold_admin() {
+    let env = Env::default();
+    let admin = Address::generate(&env);
+    env.register(ComplyRail, (admin.clone(), admin, None::<u64>));
+}
+
+#[test]
 fn submit_payment_rejects_expiry_overflow() {
     let env = Env::default();
     env.mock_all_auths();
