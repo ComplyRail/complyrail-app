@@ -14,7 +14,13 @@ export type BlockReason = string | null
 export interface PaymentActionState {
   payment: Pick<
     PaymentRecord,
-    'status' | 'expiresAt' | 'toVasp' | 'requiresAttestation' | 'attestationHash' | 'acknowledgedAt'
+    | 'status'
+    | 'expiresAt'
+    | 'fromVasp'
+    | 'toVasp'
+    | 'requiresAttestation'
+    | 'attestationHash'
+    | 'acknowledgedAt'
   >
   /** Connected wallet, if any. */
   address?: string
@@ -43,6 +49,19 @@ export function releaseBlockReason(state: PaymentActionState): BlockReason {
   if (received?.status !== 'match' && !override) {
     return 'Paste and verify the IVMS101 payload, or confirm the override, before releasing.'
   }
+  return null
+}
+
+/**
+ * The originating VASP can withdraw a payment only while it is still Pending
+ * and no attestation has been submitted (contract `cancel_payment`).
+ */
+export function cancelBlockReason(state: PaymentActionState): BlockReason {
+  const { payment, address } = state
+  if (payment.status !== PaymentStatus.Pending) return CONTRACT_ERRORS[8]
+  if (!address) return 'Connect your wallet to withdraw this payment.'
+  if (address !== payment.fromVasp) return 'Only the originating VASP can withdraw this payment.'
+  if (payment.attestationHash) return CONTRACT_ERRORS[28]
   return null
 }
 

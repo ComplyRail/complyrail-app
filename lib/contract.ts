@@ -696,6 +696,11 @@ export function queryPayment(signer: Signer, paymentId: string, reason: string) 
   return write(signer, c => c.query_payment({ payment_id: BigInt(paymentId), reason }))
 }
 
+/** Originating VASP withdraws a held payment before any attestation was submitted. */
+export function cancelPayment(signer: Signer, paymentId: string) {
+  return write(signer, c => c.cancel_payment({ payment_id: BigInt(paymentId) }))
+}
+
 export function reclaimExpired(signer: Signer, paymentId: string) {
   return write(signer, c => c.reclaim_expired({ payment_id: BigInt(paymentId) }))
 }

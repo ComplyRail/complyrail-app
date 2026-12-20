@@ -11,9 +11,10 @@ import { useWallet } from '@/components/WalletProvider'
 import { assetSymbol } from '@/lib/config'
 import { formatAddress, fromUnits } from '@/lib/format'
 import { CONTRACT_ERRORS } from '@/lib/errors'
-import { queryBlockReason, rejectBlockReason, releaseBlockReason } from '@/lib/payment-actions'
+import { cancelBlockReason, queryBlockReason, rejectBlockReason, releaseBlockReason } from '@/lib/payment-actions'
 import {
   buildIvmsPayload,
+  cancelPayment,
   canonicalJson,
   queryPayment,
   reclaimExpired,
