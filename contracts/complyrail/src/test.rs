@@ -3289,6 +3289,7 @@ fn cancel_event_carries_asset_and_amount() {
             id,
             asset: t.token.address.clone(),
             amount: 5_000,
+            by: t.vasp_a.clone(),
         },
     ));
     assert_eq!(events_of(&t), expected);

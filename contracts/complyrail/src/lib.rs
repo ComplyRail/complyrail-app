@@ -920,6 +920,8 @@ pub struct PaymentCancelled {
     pub id: u64,
     pub asset: Address,
     pub amount: i128,
+    /// Address that performed the cancellation (the originating VASP).
+    pub by: Address,
 }
 
 #[contractevent(topics = ["pay_recl"])]
@@ -1927,6 +1929,7 @@ impl ComplyRail {
             id: payment_id,
             asset: p.asset.clone(),
             amount,
+            by: to.clone(),
         }
         .publish(&env);
         Ok(())

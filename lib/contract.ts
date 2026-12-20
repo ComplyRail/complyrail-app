@@ -121,6 +121,7 @@ const EVENT_LABELS: Record<AuditEventType, string> = {
   att_amd: 'Attestation amended',
   pay_rel: 'Payment released',
   pay_rej: 'Payment rejected',
+  pay_canc: 'Payment cancelled',
   pay_recl: 'Payment reclaimed',
 }
 
@@ -148,7 +149,10 @@ export function mapEvent(e: {
   if (e.data && typeof e.data === 'object' && !(e.data instanceof Uint8Array)) {
     for (const [k, v] of Object.entries(e.data as Record<string, unknown>)) details[k] = stringify(v)
   }
-  if (details.amount && (type === 'pay_sub' || type === 'pay_rel' || type === 'pay_recl' || type === 'thr_set')) {
+  if (
+    details.amount &&
+    (type === 'pay_sub' || type === 'pay_rel' || type === 'pay_canc' || type === 'pay_recl' || type === 'thr_set')
+  ) {
     details.amount = fromUnits(details.amount)
   }
   if (type === 'thr_set') {
