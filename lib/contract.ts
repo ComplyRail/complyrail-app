@@ -518,6 +518,14 @@ export async function getThreshold(asset: string, jurisdiction: string): Promise
   return BigInt(await read<bigint | number | string>('get_threshold', { asset, jurisdiction }))
 }
 
+/**
+ * Minimum payment amount for `asset`, in the asset's smallest unit. `submit_payment`
+ * rejects anything below it, so the form reads the same value before signing.
+ */
+export async function getMinAmount(asset: string): Promise<bigint> {
+  return BigInt(await read<bigint | number | string>('get_min_amount', { asset }))
+}
+
 /** Contract events from the RPC's retention window (about 7 days on testnet). */
 export async function listAuditEvents(): Promise<AuditEventsResult> {
   assertConfigured()

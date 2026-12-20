@@ -246,6 +246,18 @@ export function useThreshold(asset: string, jurisdiction?: string) {
   return { threshold: q.data, loading: q.loading, error: q.error }
 }
 
+/** Minimum payment amount for one asset; `null` until it is known. */
+export function useMinAmount(asset: string) {
+  const ready = !!asset
+  const q = useContractQuery<bigint | null>(
+    () => (ready ? api.getMinAmount(asset) : Promise.resolve(null)),
+    null,
+    `min-amount:${asset}`,
+    ready,
+  )
+  return { minAmount: q.data, loading: q.loading, error: q.error }
+}
+
 export function useAuditEvents() {
   const q = useContractQuery<api.AuditEventsResult>(
     async () => {

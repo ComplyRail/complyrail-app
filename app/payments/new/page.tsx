@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react'
 import { useRouter } from 'next/navigation'
-import { useLedgerClock, useRole, useVasps } from '@/lib/hooks'
+import { useLedgerClock, useMinAmount, useRole, useVasps } from '@/lib/hooks'
 import { TxStatus, useTx } from '@/components/Notice'
 import { useWallet } from '@/components/WalletProvider'
 import { ASSETS, assetSymbol } from '@/lib/config'
@@ -90,6 +90,7 @@ export default function NewPaymentPage() {
   // preview has to look it up the same way rather than assuming a flat limit.
   const { vasp: originVasp } = useVasp(address ?? '')
   const { threshold, loading: thresholdLoading } = useThreshold(form.asset, originVasp?.jurisdiction)
+  const { minAmount, loading: minAmountLoading } = useMinAmount(form.asset)
 
   // When connected address changes, restore draft for that wallet if present
   useEffect(() => {
@@ -126,6 +127,7 @@ export default function NewPaymentPage() {
     }
   })()
   const overBalance = parsedAmount !== null && exceedsBalance(parsedAmount, balance)
+  const belowMinimum = parsedAmount !== null && minAmount !== null && parsedAmount < minAmount
 
   // Mirrors `submit_payment`: amount >= threshold needs an attestation, and a
   // missing rule reads as 0, so the preview fails closed like the contract does.
@@ -168,6 +170,9 @@ export default function NewPaymentPage() {
       return setFormError(err instanceof Error ? err.message : 'Invalid amount')
     }
     if (amount <= 0n) return setFormError('Amount must be greater than zero')
+    if (minAmount !== null && amount < minAmount) {
+      return setFormError(`Amount must be at least ${fromUnits(minAmount)} ${assetSymbol(form.asset)}`)
+    }
     if (exceedsBalance(amount, balance)) return setFormError('Amount is more than your wallet balance')
     try {
       externalRefArg(form.externalRef)
