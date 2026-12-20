@@ -1310,6 +1310,7 @@ impl ComplyRail {
             .get(&key)
             .ok_or(Error::ThresholdNotFound)?;
         env.storage().persistent().remove(&key);
+        update_threshold_index(&env, &asset, &jurisdiction, false);
         ThresholdSet {
             asset,
             jurisdiction,
@@ -1499,15 +1500,39 @@ impl ComplyRail {
     /// Every configured rule with a non-zero amount, as
     /// `(asset, jurisdiction, amount)`. A rule set to 0 is dropped from this
     /// list but still answers `get_threshold` with 0.
+    ///
+    /// Index entries whose persistent value is gone (archived or removed) are
+    /// pruned here, so the index never drifts from the stored rules.
     pub fn list_thresholds(env: Env) -> Vec<(Address, String, i128)> {
+        let index = threshold_index(&env);
         let mut out = Vec::new(&env);
-        for k in threshold_index(&env).iter() {
-            let amount: i128 = env
+        let mut kept = Vec::new(&env);
+        let mut pruned = false;
+        for k in index.iter() {
+            let stored: Option<i128> = env
                 .storage()
                 .persistent()
-                .get(&DataKey::Threshold(k.asset.clone(), k.jurisdiction.clone()))
-                .unwrap_or(0);
-            out.push_back((k.asset, k.jurisdiction, amount));
+                .get(&DataKey::Threshold(k.asset.clone(), k.jurisdiction.clone()));
+            match stored {
+                Some(amount) if amount > 0 => {
+                    out.push_back((k.asset.clone(), k.jurisdiction.clone(), amount));
+                    kept.push_back(k.clone());
+                }
+                Some(_) => {
+                    // Explicit 0: still answers `get_threshold`, but not listed.
+                    kept.push_back(k.clone());
+                }
+                None => {
+                    // Persistent value is gone: drop the stale index entry.
+                    pruned = true;
+                }
+            }
+        }
+        if pruned {
+            env.storage()
+                .instance()
+                .set(&DataKey::ThresholdList, &kept);
+            bump_instance(&env);
         }
         out
     }

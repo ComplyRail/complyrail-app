@@ -4118,6 +4118,47 @@ fn zero_rule_can_be_re_added() {
 }
 
 #[test]
+fn list_thresholds_prunes_archived_entries() {
+    let t = setup();
+    let a = t.token.address.clone();
+    t.client.set_threshold(&a, &s(&t.env, "*"), &1_000);
+    // Simulate an index entry whose persistent value is gone (archived).
+    let stale = ThresholdKey {
+        asset: a.clone(),
+        jurisdiction: s(&t.env, "GB"),
+    };
+    let id = t.client.address.clone();
+    t.env.as_contract(&id, || {
+        let mut index: Vec<ThresholdKey> = t
+            .env
+            .storage()
+            .instance()
+            .get(&DataKey::ThresholdList)
+            .unwrap();
+        index.push_back(stale);
+        t.env
+            .storage()
+            .instance()
+            .set(&DataKey::ThresholdList, &index);
+    });
+
+    let rules = t.client.list_thresholds();
+    assert_eq!(rules.len(), 1);
+    assert_eq!(rules.get(0).unwrap(), (a.clone(), s(&t.env, "*"), 1_000));
+
+    // The stale entry is pruned from the index, not just hidden.
+    let after: Vec<ThresholdKey> = t.env.as_contract(&id, || {
+        t.env
+            .storage()
+            .instance()
+            .get(&DataKey::ThresholdList)
+            .unwrap()
+    });
+    assert_eq!(after.len(), 1);
+    assert_eq!(after.get(0).unwrap().jurisdiction, s(&t.env, "*"));
+}
+
+#[test]
 fn list_thresholds_empty_by_default() {
     let env = Env::default();
     env.mock_all_auths();
