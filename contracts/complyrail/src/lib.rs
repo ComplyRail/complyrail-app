@@ -930,6 +930,10 @@ pub struct PaymentReclaimed {
     #[topic]
     pub id: u64,
     pub amount: i128,
+    /// Why the payment was reclaimed: `"expired"` after `expires_at`, or
+    /// `"receiver_inactive"` for an early reclaim while the receiver is
+    /// revoked, suspended or expired.
+    pub reason: String,
 }
 
 // ---------------------------------------------------------------------------
@@ -1836,6 +1840,7 @@ impl ComplyRail {
         PaymentReclaimed {
             id: payment_id,
             amount,
+            reason: String::from_str(&env, "expired"),
         }
         .publish(&env);
         Ok(())
@@ -1858,6 +1863,7 @@ impl ComplyRail {
         PaymentReclaimed {
             id: payment_id,
             amount,
+            reason: String::from_str(&env, "receiver_inactive"),
         }
         .publish(&env);
         Ok(())

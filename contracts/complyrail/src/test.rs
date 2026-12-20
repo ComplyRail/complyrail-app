@@ -1443,7 +1443,12 @@ fn reclaim_emits_reclaimed_event_not_rejected() {
     // Only this contract's events: the token contract emits its own transfer events.
     let contract_id = t.client.address.clone();
     let emitted = t.env.events().all().filter_by_contract(&contract_id);
-    let expected = PaymentReclaimed { id, amount: 5_000 }.to_xdr(&t.env, &contract_id);
+    let expected = PaymentReclaimed {
+        id,
+        amount: 5_000,
+        reason: s(&t.env, "expired"),
+    }
+    .to_xdr(&t.env, &contract_id);
     // The reclaim emits exactly one event, and it is pay_recl. No pay_rej, so the
     // audit log can't label a reclaimed payment as rejected.
     assert_eq!(emitted.events(), &[expected][..]);
@@ -2208,6 +2213,7 @@ fn expiry_reclaim_emits_pay_recl() {
         &PaymentReclaimed {
             id,
             amount: 5_000,
+            reason: s(&t.env, "expired"),
         },
     );
 }
@@ -3265,6 +3271,7 @@ fn reclaim_event_carries_amount() {
         &PaymentReclaimed {
             id,
             amount: 5_000,
+            reason: s(&t.env, "expired"),
         },
     ));
     assert_eq!(events_of(&t), expected);
@@ -4021,6 +4028,7 @@ fn reject_and_reclaim_events_are_distinct() {
         &PaymentReclaimed {
             id: reclaimed,
             amount: 5_000,
+            reason: s(&t.env, "expired"),
         }
     ));
 }
