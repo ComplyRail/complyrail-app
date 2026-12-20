@@ -673,6 +673,17 @@ export function submitAttestation(signer: Signer, paymentId: string, hashHex: st
   )
 }
 
+/** Originating VASP replaces the attestation of a held payment; returns it to Pending. */
+export function amendAttestation(signer: Signer, paymentId: string, hashHex: string, ivmsVersion: string) {
+  return write(signer, c =>
+    c.amend_attestation({
+      payment_id: BigInt(paymentId),
+      attestation_hash: Buffer.from(hexToBytes(hashHex)),
+      ivms_version: ivmsVersion,
+    }),
+  )
+}
+
 export function acknowledgeAttestation(signer: Signer, paymentId: string) {
   return write(signer, c => c.acknowledge_attestation({ payment_id: BigInt(paymentId) }))
 }
