@@ -124,6 +124,7 @@ const EVENT_LABELS: Record<AuditEventType, string> = {
   att_ack: 'Attestation acknowledged',
   pay_rel: 'Payment released',
   pay_rej: 'Payment rejected',
+  pay_qry: 'Payment queried',
   pay_recl: 'Payment reclaimed',
 }
 
@@ -689,6 +690,10 @@ export function rejectPayment(signer: Signer, paymentId: string, reason: string,
       evidence_hash: evidenceHashHex ? Buffer.from(hexToBytes(evidenceHashHex)) : undefined,
     }),
   )
+}
+
+export function queryPayment(signer: Signer, paymentId: string, reason: string) {
+  return write(signer, c => c.query_payment({ payment_id: BigInt(paymentId), reason }))
 }
 
 export function reclaimExpired(signer: Signer, paymentId: string) {

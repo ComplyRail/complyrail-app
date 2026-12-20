@@ -46,6 +46,16 @@ export function releaseBlockReason(state: PaymentActionState): BlockReason {
   return null
 }
 
+export function queryBlockReason(state: PaymentActionState, reason: string): BlockReason {
+  const { payment, address } = state
+  if (payment.status !== PaymentStatus.Pending) return CONTRACT_ERRORS[8]
+  if (!address) return 'Connect your wallet to query this payment.'
+  if (address !== payment.toVasp) return CONTRACT_ERRORS[11]
+  if (!reason.trim()) return 'Enter a reason before querying this payment.'
+  if (lengthError('Reason', reason, FIELD_LIMITS.reason)) return CONTRACT_ERRORS[17]
+  return null
+}
+
 export function rejectBlockReason(state: PaymentActionState, reason: string): BlockReason {
   const { payment, address, admin } = state
   if (payment.status !== PaymentStatus.Pending) return CONTRACT_ERRORS[8]

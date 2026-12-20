@@ -69,6 +69,7 @@ export type AuditEventType =
   | 'att_ack'
   | 'pay_rel'
   | 'pay_rej'
+  | 'pay_qry'
   | 'pay_recl'
 
 export interface AuditEvent {

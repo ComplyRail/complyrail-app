@@ -11,10 +11,11 @@ import { useWallet } from '@/components/WalletProvider'
 import { assetSymbol } from '@/lib/config'
 import { formatAddress, fromUnits } from '@/lib/format'
 import { CONTRACT_ERRORS } from '@/lib/errors'
-import { rejectBlockReason, releaseBlockReason } from '@/lib/payment-actions'
+import { queryBlockReason, rejectBlockReason, releaseBlockReason } from '@/lib/payment-actions'
 import {
   buildIvmsPayload,
   canonicalJson,
+  queryPayment,
   reclaimExpired,
   rejectPayment,
   releasePayment,
@@ -57,6 +58,7 @@ export function PaymentDetail({ id }: { id: string }) {
   const [envelope, setEnvelope] = useState<string | null>(null)
   const [sealError, setSealError] = useState<string | null>(null)
   const [reason, setReason] = useState('')
+  const [queryReason, setQueryReason] = useState('')
   const [received, setReceived] = useState('')
   const [receivedCheck, setReceivedCheck] = useState<PayloadCheck | null>(null)
   const [overrideRelease, setOverrideRelease] = useState(false)
@@ -110,6 +112,11 @@ export function PaymentDetail({ id }: { id: string }) {
   }
   const releaseReason = releaseBlockReason(actionState)
   const rejectReason = rejectBlockReason(actionState, reason)
+  const queryReasonError = queryBlockReason(actionState, queryReason)
+  const isBeneficiary = !!address && address === payment.toVasp
+  const openQuery = [...auditEvents]
+    .reverse()
+    .find(e => e.type === 'pay_qry' && e.subject === payment.id)
 
   // Reasons are shown next to disabled controls rather than replacing them, so
   // the user can tell a permission problem from a missing attestation and from
