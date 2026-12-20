@@ -2876,6 +2876,65 @@ fn pending_index_paging_and_bounds() {
     );
 }
 
+// ----- expired unresolved index --------------------------------------------
+
+#[test]
+fn list_expired_unresolved_filters_expired_and_open() {
+    let t = setup();
+    let expired = submit_held(&t);
+    // A payment that is resolved before expiry never shows up.
+    let resolved = submit_held(&t);
+    t.client
+        .reject_payment(&resolved, &t.vasp_b, &s(&t.env, "sanctions hit"), &None);
+
+    // Move past the expiry of the first two, then submit a fresh active one.
+    t.env.ledger().set_timestamp(1_000 + DEFAULT_PAYMENT_TTL);
+    let active = submit_held(&t);
+
+    assert_eq!(
+        t.client.list_expired_unresolved(&0, &10),
+        soroban_sdk::vec![&t.env, expired]
+    );
+
+    // Once the active payment expires too, both expired ones are listed.
+    t.env
+        .ledger()
+        .set_timestamp(1_000 + DEFAULT_PAYMENT_TTL + DEFAULT_PAYMENT_TTL);
+    assert_eq!(
+        t.client.list_expired_unresolved(&0, &10),
+        soroban_sdk::vec![&t.env, expired, active]
+    );
+
+    // Paging and bounds behave like the other paged views.
+    assert_eq!(
+        t.client.list_expired_unresolved(&1, &1),
+        soroban_sdk::vec![&t.env, active]
+    );
+    assert_eq!(
+        t.client.list_expired_unresolved(&2, &10),
+        soroban_sdk::vec![&t.env]
+    );
+    assert_eq!(
+        t.client.list_expired_unresolved(&0, &0),
+        soroban_sdk::vec![&t.env]
+    );
+}
+
+#[test]
+fn list_expired_unresolved_page_size_is_capped() {
+    let t = setup();
+    for _ in 0..(MAX_PAGE_SIZE + 5) {
+        submit_held(&t);
+    }
+    t.env.ledger().set_timestamp(1_000 + DEFAULT_PAYMENT_TTL);
+    let page = t.client.list_expired_unresolved(&0, &u32::MAX);
+    assert_eq!(page.len(), MAX_PAGE_SIZE);
+    let tail = t
+        .client
+        .list_expired_unresolved(&MAX_PAGE_SIZE, &u32::MAX);
+    assert_eq!(tail.len(), 5);
+}
+
 // ----- attestation hash lookup ---------------------------------------------
 
 #[test]

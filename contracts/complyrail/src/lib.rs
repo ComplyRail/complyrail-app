@@ -1967,6 +1967,42 @@ impl ComplyRail {
         page_of(&env, &ids, start, limit)
     }
 
+    /// Held payments that are expired and still open (`Pending` or `Queried`),
+    /// in submission order. Lets reclaim keepers page through what they can
+    /// reclaim. Paged like `list_pending`: at most `min(limit, MAX_PAGE_SIZE)`
+    /// ids starting at offset `start`; an out-of-range `start` is empty.
+    pub fn list_expired_unresolved(env: Env, start: u32, limit: u32) -> Vec<u64> {
+        let ids: Vec<u64> = env
+            .storage()
+            .persistent()
+            .get(&DataKey::PendingPayments)
+            .unwrap_or_else(|| Vec::new(&env));
+        let now = env.ledger().timestamp();
+        let mut out = Vec::new(&env);
+        let mut matched: u32 = 0;
+        let want = limit.min(MAX_PAGE_SIZE);
+        for id in ids.iter() {
+            if matched >= start.saturating_add(want) {
+                break;
+            }
+            let Ok(p) = load_payment(&env, id) else {
+                continue;
+            };
+            let open = matches!(
+                p.status,
+                PaymentStatus::Pending | PaymentStatus::Queried
+            );
+            if !open || now < p.expires_at {
+                continue;
+            }
+            if matched >= start {
+                out.push_back(id);
+            }
+            matched += 1;
+        }
+        out
+    }
+
     /// Number of payments ever submitted (ids are `0..payment_count`).
     pub fn payment_count(env: Env) -> u64 {
         env.storage()
