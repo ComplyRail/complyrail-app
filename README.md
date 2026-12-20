@@ -64,6 +64,19 @@ Set `NEXT_PUBLIC_CONTRACT_ID` in `.env.local` to point at a different deployment
 - Stellar Wallets Kit
 - Soroban smart contract (Rust, `soroban-sdk` 29)
 
+## Code owners
+
+Review from a code owner is required before merging changes to the smart contract, CI workflows and the contract client. Ownership is declared in [`.github/CODEOWNERS`](./.github/CODEOWNERS):
+
+| Path | Owner |
+| --- | --- |
+| `contracts/` | @emmamarkpius |
+| `.github/workflows/` | @emmamarkpius |
+| `lib/contract.ts` | @emmamarkpius |
+| `lib/wallet.ts` | @emmamarkpius |
+
+Branch protection on `main` requires an approving review from a code owner for these paths.
+
 ## License
 
 Apache License 2.0 — see LICENSE file.
