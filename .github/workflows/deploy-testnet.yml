@@ -80,6 +80,36 @@ jobs:
           test "$ONCHAIN_ADMIN" = "$ADMIN"
           echo "admin() returned $ONCHAIN_ADMIN"
 
+      - name: Verify deployed WASM hash
+        env:
+          CONTRACT_ID: ${{ steps.deploy.outputs.contract_id }}
+        run: |
+          LOCAL_HASH="$(sha256sum contracts/complyrail/target/wasm32v1-none/release/complyrail.wasm | cut -d' ' -f1)"
+          ONCHAIN_HASH="$(stellar contract info --id "$CONTRACT_ID" --network testnet 2>/dev/null \
+            | grep -Eo 'wasm_hash[^0-9a-fA-F]*[0-9a-fA-F]{64}' | grep -Eo '[0-9a-fA-F]{64}' | head -n1 || true)"
+          if [ -z "$ONCHAIN_HASH" ]; then
+            ONCHAIN_HASH="$(stellar contract info --id "$CONTRACT_ID" --network testnet 2>/dev/null \
+              | grep -Eo '[0-9a-fA-F]{64}' | head -n1 || true)"
+          fi
+          {
+            echo "## Deployed WASM hash verification"
+            echo ""
+            echo "| | |"
+            echo "|---|---|"
+            echo "| Local sha256 | \`$LOCAL_HASH\` |"
+            echo "| On-network hash | \`${ONCHAIN_HASH:-<not found>}\` |"
+            echo ""
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ -z "$ONCHAIN_HASH" ]; then
+            echo "::error::could not fetch deployed WASM hash for $CONTRACT_ID"
+            exit 1
+          fi
+          if [ "$LOCAL_HASH" != "$ONCHAIN_HASH" ]; then
+            echo "::error::WASM hash mismatch: local $LOCAL_HASH != on-network $ONCHAIN_HASH"
+            exit 1
+          fi
+          echo "WASM hash matches: $LOCAL_HASH"
+
       - name: Record deployment
         env:
           CONTRACT_ID: ${{ steps.deploy.outputs.contract_id }}
