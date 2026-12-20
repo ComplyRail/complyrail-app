@@ -767,3 +767,12 @@ export async function sha256Hex(text: string): Promise<string> {
   const digest = await crypto.subtle.digest('SHA-256', bytes)
   return bytesToHex(new Uint8Array(digest))
 }
+
+/**
+ * The attestation hash recorded on-chain for an IVMS101 payload: sha256 over
+ * the RFC 8785 canonical JSON, as lowercase hex. Both the dashboard and the
+ * seed script go through this so they always agree.
+ */
+export async function ivmsAttestationHash(p: Parameters<typeof buildIvmsPayload>[0]): Promise<string> {
+  return sha256Hex(canonicalJson(buildIvmsPayload(p)))
+}

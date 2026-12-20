@@ -7,9 +7,11 @@
 // attest + release, rejection with refund, and one left awaiting release.
 // Testnet only. The admin secret is read from the environment and never printed.
 
-import { createHash, randomBytes } from 'node:crypto'
+import { randomBytes } from 'node:crypto'
 import { readFileSync, appendFileSync } from 'node:fs'
 import { Asset, Keypair, Networks, contract } from '@stellar/stellar-sdk'
+import { buildIvmsPayload, canonicalJson } from '../lib/contract.ts'
+import { IVMS101_VERSION } from '../lib/types.ts'
 
 const RPC_URL = process.env.RPC_URL || 'https://soroban-testnet.stellar.org'
 const PASSPHRASE = Networks.TESTNET
@@ -99,18 +101,21 @@ async function call(kp, method, args, label) {
   return unwrap(sent.result)
 }
 
-const ivmsHash = (paymentId, originator, beneficiary, amount) =>
-  createHash('sha256')
-    .update(
-      JSON.stringify({
-        ivms101Version: '2023',
-        paymentId: String(paymentId),
-        originator: { originatorPersons: [{ naturalPerson: { name: { nameIdentifier: [{ primaryIdentifier: originator }] } } }] },
-        beneficiary: { beneficiaryPersons: [{ naturalPerson: { name: { nameIdentifier: [{ primaryIdentifier: beneficiary }] } } }] },
-        transfer: { amount, asset: 'XLM' },
-      }),
-    )
-    .digest()
+// Same payload builder and canonical form as the dashboard, so seeded
+// attestation hashes match what the app computes for the same input.
+const ivmsHash = async (paymentId, originator, beneficiary, amount) => {
+  const payload = buildIvmsPayload({
+    paymentId: String(paymentId),
+    originatorName: originator,
+    originatorAccount: originator,
+    beneficiaryName: beneficiary,
+    beneficiaryAccount: beneficiary,
+    amount,
+    asset: 'XLM',
+  })
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(canonicalJson(payload)))
+  return new Uint8Array(digest)
+}
 
 async function main() {
   await assertTestnetRpc(RPC_URL)
@@ -146,7 +151,7 @@ async function main() {
   // 2. Above threshold -> attest -> release.
   const p2 = await pay(vaspA, vaspB, 75n * XLM, 'Payment A→B 75 XLM (held for Travel Rule)')
   await call(vaspA, 'submit_attestation', {
-    payment_id: p2, attestation_hash: ivmsHash(p2, 'Adaeze Okafor', 'James Carter', '75'), ivms_version: 'IVMS101.2023',
+    payment_id: p2, attestation_hash: await ivmsHash(p2, 'Adaeze Okafor', 'James Carter', '75'), ivms_version: IVMS101_VERSION,
   }, `Attestation for payment #${p2}`)
   await call(vaspB, 'release_payment', { payment_id: p2, caller: vaspB.publicKey() }, `Released payment #${p2}`)
 
@@ -159,7 +164,7 @@ async function main() {
   // 4. GB origin uses the "*" fallback (100) -> attested, left awaiting release.
   const p4 = await pay(vaspB, vaspA, 150n * XLM, 'Payment B→A 150 XLM (held via * fallback rule)')
   await call(vaspB, 'submit_attestation', {
-    payment_id: p4, attestation_hash: ivmsHash(p4, 'James Carter', 'Adaeze Okafor', '150'), ivms_version: 'IVMS101.2023',
+    payment_id: p4, attestation_hash: await ivmsHash(p4, 'James Carter', 'Adaeze Okafor', '150'), ivms_version: 'IVMS101.2023',
   }, `Attestation for payment #${p4} (awaiting release by VASP A)`)
 
   say(`Done. Payments: #${p1} released, #${p2} attested+released, #${p3} rejected, #${p4} pending release.`)
