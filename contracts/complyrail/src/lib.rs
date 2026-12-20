@@ -1834,7 +1834,7 @@ impl ComplyRail {
     pub fn reclaim_inactive(env: Env, payment_id: u64) -> Result<(), Error> {
         let mut p = load_payment(&env, payment_id)?;
         p.from_vasp.require_auth();
-        require_pending(&p)?;
+        require_open(&p)?;
         let receiver = load_vasp(&env, &p.to_vasp)?;
         if vasp_is_active(&env, &receiver) {
             return Err(Error::ReceiverStillActive);

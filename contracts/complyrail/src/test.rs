@@ -2487,6 +2487,31 @@ fn reclaim_inactive_rejected_while_receiver_active() {
 }
 
 #[test]
+fn originator_reclaims_queried_payment_when_receiver_suspended() {
+    let t = setup();
+    let id = t.client.submit_payment(
+        &t.vasp_a,
+        &t.vasp_b,
+        &t.beneficiary,
+        &t.token.address,
+        &5_000, &None,
+);
+    t.client
+        .submit_attestation(&id, &key(&t.env, 7), &s(&t.env, "IVMS101.2023"));
+    t.client
+        .query_payment(&id, &s(&t.env, "originator name missing"));
+    assert_eq!(t.client.get_payment(&id).status, PaymentStatus::Queried);
+    t.client
+        .set_vasp_status(&t.vasp_b, &VaspStatus::Suspended, &s(&t.env, "test reason"));
+
+    t.client.reclaim_inactive(&id);
+
+    assert_eq!(t.client.get_payment(&id).status, PaymentStatus::Reclaimed);
+    assert_eq!(t.token.balance(&t.vasp_a), 1_000_000);
+    assert_eq!(t.token.balance(&t.beneficiary), 0);
+}
+
+#[test]
 fn admin_refunds_pending_for_inactive_vasp_in_batches() {
     let t = setup();
     let token = t.token.address.clone();
