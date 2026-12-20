@@ -21,6 +21,13 @@ const CONTRACT_ID_RE = /^C[A-Z2-7]{55}$/
 
 export const isContractConfigured = CONTRACT_ID_RE.test(config.contractId)
 
+/**
+ * Semver the dashboard expects the deployed contract to report from its
+ * `version()` view. Keep in sync with `CONTRACT_VERSION` in
+ * contracts/complyrail/src/lib.rs.
+ */
+export const EXPECTED_CONTRACT_VERSION = '0.1.0'
+
 export type ConfigIssueSeverity = 'error' | 'warning'
 
 export type ConfigIssueCode =
@@ -29,9 +36,10 @@ export type ConfigIssueCode =
   | 'invalid_rpc_url'
   | 'invalid_network_passphrase'
   | 'unknown_network_passphrase'
+  | 'contract_version_mismatch'
 
 export interface ConfigIssue {
-  field: 'contractId' | 'rpcUrl' | 'networkPassphrase'
+  field: 'contractId' | 'rpcUrl' | 'networkPassphrase' | 'contractVersion'
   severity: ConfigIssueSeverity
   code: ConfigIssueCode
   message: string
@@ -45,6 +53,10 @@ export interface ConfigValidationInput {
   deployedContractId?: string
   /** Raw NEXT_PUBLIC_CONTRACT_ID override value (if set). */
   contractIdOverride?: string
+  /** Version reported by the contract's `version()` view (if known). */
+  contractVersion?: string
+  /** Version this build expects; defaults to EXPECTED_CONTRACT_VERSION. */
+  expectedContractVersion?: string
 }
 
 export interface ConfigValidationResult {
@@ -53,6 +65,8 @@ export interface ConfigValidationResult {
   warnings: ConfigIssue[]
   /** True when NEXT_PUBLIC_CONTRACT_ID is set and differs from the deployment record. */
   contractMismatch: boolean
+  /** True when the contract reports a version other than the expected one. */
+  contractVersionMismatch: boolean
 }
 
 const KNOWN_NETWORK_PASSPHRASES = new Set<string>([

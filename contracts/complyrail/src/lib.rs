@@ -32,6 +32,10 @@ use soroban_sdk::{
 mod jurisdictions;
 mod test;
 
+/// Semver of this contract build. Bump on every deployed change so clients
+/// can detect a mismatch with the version they expect.
+pub const CONTRACT_VERSION: &str = "0.1.0";
+
 /// Default time (seconds) a held payment may wait for release before the
 /// originator can reclaim it: 7 days.
 pub const DEFAULT_PAYMENT_TTL: u64 = 7 * 24 * 60 * 60;
@@ -962,6 +966,11 @@ impl ComplyRail {
 
     pub fn admin(env: Env) -> Result<Address, Error> {
         admin(&env)
+    }
+
+    /// Semver of the deployed contract build, e.g. `"0.1.0"`.
+    pub fn version(env: Env) -> String {
+        String::from_str(&env, CONTRACT_VERSION)
     }
 
     /// Step 1 of a handover: the current admin proposes `new_admin`. Replaces

@@ -251,6 +251,12 @@ export interface Client {
   admin: (options?: MethodOptions) => Promise<AssembledTransaction<Result<string>>>
 
   /**
+   * Construct and simulate a version transaction. Returns an `AssembledTransaction` object which will have a `result` field containing the result of the simulation. If this transaction changes contract state, you will need to call `signAndSend()` on the returned object.
+   * Semver of the deployed contract build, e.g. `"0.1.0"`.
+   */
+  version: (options?: MethodOptions) => Promise<AssembledTransaction<string>>
+
+  /**
    * Construct and simulate a get_vasp transaction. Returns an `AssembledTransaction` object which will have a `result` field containing the result of the simulation. If this transaction changes contract state, you will need to call `signAndSend()` on the returned object.
    */
   get_vasp: ({address}: {address: string}, options?: MethodOptions) => Promise<AssembledTransaction<Result<VaspEntry>>>
