@@ -47,6 +47,7 @@ export interface RawPayment {
   external_ref?: Uint8Array | null
   ivms_version?: string | null
   attested_at?: bigint | null
+  acknowledged_at?: bigint | null
   created_at: bigint
   created_ledger: number
   expires_at: bigint
@@ -82,6 +83,7 @@ export function mapPayment(r: RawPayment): PaymentRecord {
     externalRef: r.external_ref ? bytesToHex(r.external_ref) : undefined,
     ivmsVersion: r.ivms_version ?? undefined,
     attestedAt: optNum(r.attested_at),
+    acknowledgedAt: optNum(r.acknowledged_at),
     createdAt: Number(r.created_at),
     createdLedger: Number(r.created_ledger),
     expiresAt: Number(r.expires_at),
@@ -119,6 +121,7 @@ const EVENT_LABELS: Record<AuditEventType, string> = {
   pay_sub: 'Payment submitted',
   att_sub: 'Attestation submitted',
   att_amd: 'Attestation amended',
+  att_ack: 'Attestation acknowledged',
   pay_rel: 'Payment released',
   pay_rej: 'Payment rejected',
   pay_recl: 'Payment reclaimed',
@@ -667,6 +670,10 @@ export function submitAttestation(signer: Signer, paymentId: string, hashHex: st
       ivms_version: ivmsVersion,
     }),
   )
+}
+
+export function acknowledgeAttestation(signer: Signer, paymentId: string) {
+  return write(signer, c => c.acknowledge_attestation({ payment_id: BigInt(paymentId) }))
 }
 
 export function releasePayment(signer: Signer, paymentId: string) {

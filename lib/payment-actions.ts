@@ -12,7 +12,10 @@ import { PaymentStatus, type PaymentRecord } from './types'
 export type BlockReason = string | null
 
 export interface PaymentActionState {
-  payment: Pick<PaymentRecord, 'status' | 'expiresAt' | 'toVasp' | 'requiresAttestation' | 'attestationHash'>
+  payment: Pick<
+    PaymentRecord,
+    'status' | 'expiresAt' | 'toVasp' | 'requiresAttestation' | 'attestationHash' | 'acknowledgedAt'
+  >
   /** Connected wallet, if any. */
   address?: string
   /** Current on-chain admin. */
