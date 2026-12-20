@@ -3888,6 +3888,25 @@ fn attest_after_expiry_is_rejected_and_payment_stays_reclaimable() {
     assert_eq!(t.client.get_payment(&late).status, PaymentStatus::Reclaimed);
 }
 
+#[test]
+fn amend_after_expiry_is_rejected() {
+    let t = setup();
+    let id = submit_held(&t);
+    t.client
+        .submit_attestation(&id, &key(&t.env, 7), &s(&t.env, "IVMS101.2023"));
+    let expires_at = t.client.get_payment(&id).expires_at;
+    t.env.ledger().set_timestamp(expires_at);
+
+    assert_eq!(
+        t.client
+            .try_amend_attestation(&id, &key(&t.env, 9), &s(&t.env, "IVMS101.2025")),
+        Err(Ok(Error::PaymentExpired))
+    );
+    let p = t.client.get_payment(&id);
+    assert_eq!(p.attestation_hash, Some(key(&t.env, 7)));
+    assert_eq!(p.status, PaymentStatus::Pending);
+}
+
 // ----- storage TTL: untouched payments must stay live until reclaim -------
 
 /// Ledgers needed to cover `secs` of wall-clock time at 5 seconds per ledger.

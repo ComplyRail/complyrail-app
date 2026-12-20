@@ -1660,6 +1660,9 @@ impl ComplyRail {
         if p.acknowledged_at.is_some() {
             return Err(Error::AlreadyAcknowledged);
         }
+        if env.ledger().timestamp() >= p.expires_at {
+            return Err(Error::PaymentExpired);
+        }
         let old_hash = p
             .attestation_hash
             .clone()
