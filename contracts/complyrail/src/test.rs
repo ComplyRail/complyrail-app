@@ -214,6 +214,34 @@ fn register_vasp_enforces_length_limits() {
 }
 
 #[test]
+fn register_vasp_rejects_empty_name() {
+    let t = setup();
+    let who = Address::generate(&t.env);
+    let r = t.client.try_register_vasp(
+        &who,
+        &s(&t.env, ""),
+        &s(&t.env, "US"),
+        &key(&t.env, 3),
+        &None,
+    );
+    assert_eq!(r, Err(Ok(Error::InvalidInput)));
+    assert!(!t.client.is_vasp_active(&who));
+}
+
+#[test]
+fn update_vasp_rejects_empty_name() {
+    let t = setup();
+    let before = t.client.get_vasp(&t.vasp_a);
+    let r = t
+        .client
+        .try_update_vasp(&t.vasp_a, &s(&t.env, ""), &s(&t.env, "GB"));
+    assert_eq!(r, Err(Ok(Error::InvalidInput)));
+    let after = t.client.get_vasp(&t.vasp_a);
+    assert_eq!(after.name, before.name);
+    assert_eq!(after.jurisdiction, before.jurisdiction);
+}
+
+#[test]
 fn set_threshold_rejects_long_jurisdiction() {
     let t = setup();
     let r = t.client.try_set_threshold(

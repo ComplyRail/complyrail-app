@@ -511,6 +511,14 @@ fn check_reason_not_blank(reason: &String) -> Result<(), Error> {
     Ok(())
 }
 
+/// Rejects an empty VASP name.
+fn check_name_not_empty(name: &String) -> Result<(), Error> {
+    if name.is_empty() {
+        return Err(Error::InvalidInput);
+    }
+    Ok(())
+}
+
 /// Rejects a free-text value longer than `max` bytes.
 fn check_max_len(value: &String, max: u32) -> Result<(), Error> {
     if value.len() > max {
@@ -1032,6 +1040,7 @@ impl ComplyRail {
         expires_at: Option<u64>,
     ) -> Result<(), Error> {
         require_admin(&env)?;
+        check_name_not_empty(&name)?;
         check_max_len(&name, MAX_NAME_LEN)?;
         check_max_len(&jurisdiction, MAX_JURISDICTION_LEN)?;
         validate_jurisdiction(&env, &jurisdiction)?;
@@ -1159,6 +1168,8 @@ impl ComplyRail {
         jurisdiction: String,
     ) -> Result<(), Error> {
         require_admin(&env)?;
+        check_name_not_empty(&name)?;
+        check_max_len(&name, MAX_NAME_LEN)?;
         check_max_len(&jurisdiction, MAX_JURISDICTION_LEN)?;
         validate_jurisdiction(&env, &jurisdiction)?;
         let mut v = load_vasp(&env, &address)?;
