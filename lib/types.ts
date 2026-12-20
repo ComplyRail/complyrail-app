@@ -61,6 +61,7 @@ export type AuditEventType =
   | 'admin_chg'
   | 'adm_prop'
   | 'adm_acc'
+  | 'adm_canc'
   | 'pay_sub'
   | 'att_sub'
   | 'att_amd'

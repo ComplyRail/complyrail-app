@@ -14,6 +14,7 @@ const EVENT_TYPES = [
   { value: 'admin_chg', label: 'Admin Changed' },
   { value: 'adm_prop', label: 'Admin Proposed' },
   { value: 'adm_acc', label: 'Admin Accepted' },
+  { value: 'adm_canc', label: 'Admin Proposal Cancelled' },
   { value: 'pay_sub', label: 'Payment Submitted' },
   { value: 'att_sub', label: 'Attestation Submitted' },
   { value: 'pay_rel', label: 'Payment Released' },

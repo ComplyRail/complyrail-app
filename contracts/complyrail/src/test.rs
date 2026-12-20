@@ -436,6 +436,20 @@ fn accept_admin_after_expiry_fails_and_emits_adm_exp() {
 }
 
 #[test]
+fn cancel_admin_proposal_emits_adm_canc() {
+    let t = setup();
+    let new_admin = Address::generate(&t.env);
+    t.client.propose_admin(&new_admin);
+    t.client.cancel_admin_proposal();
+    assert_last_event(
+        &t,
+        &AdminProposalCancelled {
+            proposed: new_admin,
+        },
+    );
+}
+
+#[test]
 fn cancel_without_proposal_fails() {
     let t = setup();
     let r = t.client.try_cancel_admin_proposal();

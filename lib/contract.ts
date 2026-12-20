@@ -116,6 +116,7 @@ const EVENT_LABELS: Record<AuditEventType, string> = {
   admin_chg: 'Admin transferred',
   adm_prop: 'Admin proposed',
   adm_acc: 'Admin accepted',
+  adm_canc: 'Admin proposal cancelled',
   pay_sub: 'Payment submitted',
   att_sub: 'Attestation submitted',
   att_amd: 'Attestation amended',

@@ -22,7 +22,7 @@
 //!
 //! Every state change emits an event whose topic matches the dashboard's
 //! audit log types (`vasp_reg`, `vasp_upd`, `thr_set`, `admin_chg`, `adm_prop`,
-//! `adm_acc`, `adm_exp`, `pay_sub`, `att_sub`, `pay_rel`, `pay_rej`, `pay_canc`,
+//! `adm_acc`, `adm_canc`, `adm_exp`, `pay_sub`, `att_sub`, `pay_rel`, `pay_rej`, `pay_canc`,
 //! `pay_recl`).
 
 use soroban_sdk::{
@@ -909,6 +909,13 @@ pub struct AdminAccepted {
     pub new_admin: Address,
 }
 
+/// Emitted when the current admin withdraws a pending admin proposal.
+#[contractevent(topics = ["adm_canc"])]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AdminProposalCancelled {
+    pub proposed: Address,
+}
+
 /// Emitted when a pending admin proposal is found to have lapsed, i.e. when
 /// `accept_admin` is called after its TTL has elapsed.
 #[contractevent(topics = ["adm_exp"])]
@@ -1065,12 +1072,14 @@ impl ComplyRail {
     pub fn cancel_admin_proposal(env: Env) -> Result<(), Error> {
         require_admin(&env)?;
         let s = env.storage().instance();
-        if !s.has(&DataKey::PendingAdmin) {
-            return Err(Error::NoPendingAdmin);
-        }
+        let pending = match s.get(&DataKey::PendingAdmin) {
+            Some(p) => p,
+            None => return Err(Error::NoPendingAdmin),
+        };
         s.remove(&DataKey::PendingAdmin);
         s.remove(&DataKey::PendingAdminExpiresAt);
         bump_instance(&env);
+        AdminProposalCancelled { proposed: pending }.publish(&env);
         Ok(())
     }
 
