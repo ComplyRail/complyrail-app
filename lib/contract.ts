@@ -313,7 +313,7 @@ export async function isVaspActive(address: string): Promise<boolean> {
 }
 
 export async function getThresholdAdmin(): Promise<string> {
-  throw new Error('threshold_admin view is not exported by the contract')
+  return read(c => c.threshold_admin())
 }
 
 /** Page size for `list_vasps`; the contract caps a single page at 100. */

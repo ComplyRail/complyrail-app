@@ -964,6 +964,14 @@ impl ComplyRail {
         admin(&env)
     }
 
+    /// Address allowed to set Travel Rule thresholds.
+    pub fn threshold_admin(env: Env) -> Result<Address, Error> {
+        env.storage()
+            .instance()
+            .get(&DataKey::ThresholdAdmin)
+            .ok_or(Error::NotInitialized)
+    }
+
     /// Step 1 of a handover: the current admin proposes `new_admin`. Replaces
     /// any earlier proposal and changes nothing until `accept_admin`.
     pub fn propose_admin(env: Env, new_admin: Address) -> Result<(), Error> {
