@@ -317,6 +317,11 @@ export async function isVaspActive(address: string): Promise<boolean> {
   return read(c => c.is_vasp_active({ address }))
 }
 
+/** On-chain asset allowlist check (`is_asset_allowed`). */
+export async function isAssetAllowed(asset: string): Promise<boolean> {
+  return read(c => c.is_asset_allowed({ asset }))
+}
+
 export async function getThresholdAdmin(): Promise<string> {
   throw new Error('threshold_admin view is not exported by the contract')
 }
@@ -640,6 +645,11 @@ export function setPaused(signer: Signer, paused: boolean) {
 
 export function setThreshold(signer: Signer, asset: string, jurisdiction: string, amount: bigint) {
   return write(signer, c => c.set_threshold({ asset, jurisdiction, amount }))
+}
+
+/** Admin adds or removes an asset from the escrow allowlist. */
+export function setAssetAllowed(signer: Signer, asset: string, allowed: boolean) {
+  return write(signer, c => c.set_asset_allowed({ asset, allowed }))
 }
 
 /** Optional 32-byte external reference as hex, or undefined when blank. Throws on malformed hex. */
