@@ -21,8 +21,8 @@
 //! sets Travel Rule thresholds, so one compromised key cannot do both.
 //!
 //! Every state change emits an event whose topic matches the dashboard's
-//! audit log types (`vasp_reg`, `vasp_upd`, `thr_set`, `admin_chg`, `pay_sub`,
-//! `att_sub`, `pay_rel`, `pay_rej`, `pay_canc`, `pay_recl`).
+//! audit log types (`vasp_reg`, `vasp_upd`, `thr_set`, `exp_cap`, `admin_chg`,
+//! `pay_sub`, `att_sub`, `pay_rel`, `pay_rej`, `pay_canc`, `pay_recl`).
 
 use soroban_sdk::{
     contract, contracterror, contractevent, contractimpl, contracttype, panic_with_error, token, Address,
@@ -777,6 +777,16 @@ pub struct ThresholdSet {
     pub removed: bool,
 }
 
+#[contractevent(topics = ["exp_cap"])]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ExposureCapSet {
+    #[topic]
+    pub vasp: Address,
+    pub asset: Address,
+    pub old_cap: Option<i128>,
+    pub new_cap: i128,
+}
+
 #[contractevent(topics = ["admin_chg"])]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AdminChanged {
@@ -1326,9 +1336,17 @@ impl ComplyRail {
         if amount < 0 {
             return Err(Error::InvalidAmount);
         }
-        let key = DataKey::ExposureCap(vasp, asset);
+        let key = DataKey::ExposureCap(vasp.clone(), asset.clone());
+        let old_cap: Option<i128> = env.storage().persistent().get(&key);
         env.storage().persistent().set(&key, &amount);
         bump_persistent(&env, &key);
+        ExposureCapSet {
+            vasp,
+            asset,
+            old_cap,
+            new_cap: amount,
+        }
+        .publish(&env);
         Ok(())
     }
 

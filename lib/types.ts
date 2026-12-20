@@ -58,6 +58,7 @@ export type AuditEventType =
   | 'vasp_reg'
   | 'vasp_upd'
   | 'thr_set'
+  | 'exp_cap'
   | 'admin_chg'
   | 'adm_prop'
   | 'adm_acc'

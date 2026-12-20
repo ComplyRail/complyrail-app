@@ -113,6 +113,7 @@ const EVENT_LABELS: Record<AuditEventType, string> = {
   vasp_reg: 'VASP registered',
   vasp_upd: 'VASP updated',
   thr_set: 'Threshold set',
+  exp_cap: 'Exposure cap set',
   admin_chg: 'Admin transferred',
   adm_prop: 'Admin proposed',
   adm_acc: 'Admin accepted',
@@ -156,6 +157,14 @@ export function mapEvent(e: {
       details.previous = fromUnits(details.previous)
     } else {
       delete details.previous
+    }
+  }
+  if (type === 'exp_cap') {
+    if (details.new_cap) details.new_cap = fromUnits(details.new_cap)
+    if (details.old_cap) {
+      details.old_cap = fromUnits(details.old_cap)
+    } else {
+      delete details.old_cap
     }
   }
   return {

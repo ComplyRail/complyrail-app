@@ -4428,6 +4428,34 @@ fn admin_handover_emits_adm_prop_and_adm_acc() {
     );
 }
 
+#[test]
+fn set_exposure_cap_emits_exp_cap() {
+    let t = setup();
+    let token = t.token.address.clone();
+    t.client.set_exposure_cap(&t.vasp_a, &token, &10_000);
+    assert_eq!(
+        t.env.events().all().filter_by_contract(&t.client.address),
+        [ExposureCapSet {
+            vasp: t.vasp_a.clone(),
+            asset: token.clone(),
+            old_cap: None,
+            new_cap: 10_000,
+        }
+        .to_xdr(&t.env, &t.client.address)]
+    );
+    t.client.set_exposure_cap(&t.vasp_a, &token, &4_000);
+    assert_eq!(
+        t.env.events().all().filter_by_contract(&t.client.address),
+        [ExposureCapSet {
+            vasp: t.vasp_a.clone(),
+            asset: token,
+            old_cap: Some(10_000),
+            new_cap: 4_000,
+        }
+        .to_xdr(&t.env, &t.client.address)]
+    );
+}
+
 // ----- property tests: escrow balance invariants ---------------------------
 
 struct SplitMix64(u64);
