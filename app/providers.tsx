@@ -3,7 +3,7 @@
 import { WalletProvider } from '@/components/WalletProvider'
 import { RoleProvider } from '@/components/RoleProvider'
 import { Header } from '@/components/Header'
-import { ConfigNoticeBanner, NotDeployedBanner } from '@/components/Notice'
+import { ConfigNoticeBanner, NotDeployedBanner, PausedBanner } from '@/components/Notice'
 
 export function Providers({ children }: { children: React.ReactNode }) {
   return (
@@ -12,6 +12,7 @@ export function Providers({ children }: { children: React.ReactNode }) {
         <Header />
         <NotDeployedBanner />
         <ConfigNoticeBanner />
+        <PausedBanner />
         {children}
       </RoleProvider>
     </WalletProvider>

@@ -287,6 +287,12 @@ export function useAdmin() {
   return { admin: q.data, loading: q.loading, error: q.error, reload: q.reload }
 }
 
+/** On-chain pause flag; shared key so a pause write refreshes every banner. */
+export function usePaused() {
+  const q = useContractQuery<boolean>(api.getPaused, false, 'paused')
+  return { paused: q.data, loading: q.loading, error: q.error, reload: q.reload }
+}
+
 export function usePendingAdmin() {
   const q = useContractQuery<string | null>(api.getPendingAdmin, null, 'pending-admin')
   return { pendingAdmin: q.data, loading: q.loading, error: q.error, reload: q.reload }

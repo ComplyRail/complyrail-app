@@ -307,6 +307,11 @@ export async function getAdmin(): Promise<string> {
   return read(c => c.admin())
 }
 
+/** On-chain pause flag (`is_paused`). */
+export async function getPaused(): Promise<boolean> {
+  return read(c => c.is_paused())
+}
+
 /** On-chain check: registered, `Active` and not expired (contract `is_vasp_active`). */
 export async function isVaspActive(address: string): Promise<boolean> {
   return read(c => c.is_vasp_active({ address }))
@@ -626,6 +631,11 @@ export function acceptAdmin(signer: Signer) {
 /** Signed by the current admin to withdraw a pending proposal. */
 export function cancelAdminProposal(signer: Signer) {
   return write(signer, c => c.cancel_admin_proposal())
+}
+
+/** Emergency pause: blocks new payments and releases; reject and reclaim stay open. */
+export function setPaused(signer: Signer, paused: boolean) {
+  return write(signer, c => c.set_paused({ paused }))
 }
 
 export function setThreshold(signer: Signer, asset: string, jurisdiction: string, amount: bigint) {

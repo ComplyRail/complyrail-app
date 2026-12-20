@@ -5,6 +5,7 @@ import { explorerBase, isContractConfigured } from '@/lib/config'
 import { TxFailedError } from '@/lib/contract'
 import { useWallet } from '@/components/WalletProvider'
 import { friendlyError } from '@/lib/errors'
+import { usePaused } from '@/lib/hooks'
 
 export function NotDeployedBanner() {
   if (isContractConfigured) return null
@@ -12,6 +13,17 @@ export function NotDeployedBanner() {
     <div className="bg-yellow-50 border-b border-yellow-200 text-yellow-900 text-sm px-4 py-3 text-center">
       The ComplyRail contract hasn&apos;t been deployed to testnet yet. Run the <strong>Deploy to testnet</strong> GitHub
       Action; this page reads live contract data once it&apos;s deployed.
+    </div>
+  )
+}
+
+/** Shown on every page while the contract's `is_paused` flag is set. */
+export function PausedBanner() {
+  const { paused } = usePaused()
+  if (!paused) return null
+  return (
+    <div role="status" className="bg-red-50 border-b border-red-200 text-red-900 text-sm px-4 py-3 text-center">
+      The contract is <strong>paused</strong> by the admin. New payments and releases are blocked until it is unpaused.
     </div>
   )
 }
