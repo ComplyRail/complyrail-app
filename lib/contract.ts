@@ -616,6 +616,11 @@ export function rotateVaspKey(signer: Signer, address: string, newKeyHex: string
   )
 }
 
+/** Rename a VASP and/or change its jurisdiction (admin only). */
+export function updateVasp(signer: Signer, address: string, name: string, jurisdiction: string) {
+  return write(signer, c => c.update_vasp({ address, name, jurisdiction }))
+}
+
 export function setVaspStatus(signer: Signer, address: string, status: VaspStatus, reason: string) {
   return write(signer, c => c.set_vasp_status({ address, status: vaspStatusArg(status), reason }))
 }
