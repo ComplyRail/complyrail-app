@@ -49,6 +49,27 @@ async function fund(pk) {
   if (!res.ok && res.status !== 400) throw new Error(`Friendbot failed for ${pk}: ${res.status}`)
 }
 
+// Verify the RPC endpoint is actually testnet before any transaction is sent.
+// A misconfigured RPC_URL pointing at mainnet would otherwise burn real funds.
+export async function assertTestnetRpc(rpcUrl, expectedPassphrase = PASSPHRASE, fetchImpl = fetch) {
+  const res = await fetchImpl(rpcUrl, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'getNetwork' }),
+  })
+  if (!res.ok) throw new Error(`RPC network check failed: ${rpcUrl} returned HTTP ${res.status}`)
+  const body = await res.json()
+  const passphrase = body?.result?.passphrase
+  if (!passphrase) throw new Error(`RPC network check failed: no passphrase in getNetwork response from ${rpcUrl}`)
+  if (passphrase !== expectedPassphrase) {
+    throw new Error(
+      `Refusing to seed: RPC ${rpcUrl} is on network "${passphrase}", expected testnet "${expectedPassphrase}". ` +
+        'Point RPC_URL at a testnet endpoint.',
+    )
+  }
+  return passphrase
+}
+
 const clients = new Map()
 async function as(kp) {
   if (!clients.has(kp.publicKey())) {
@@ -92,6 +113,8 @@ const ivmsHash = (paymentId, originator, beneficiary, amount) =>
     .digest()
 
 async function main() {
+  await assertTestnetRpc(RPC_URL)
+  say(`✓ RPC ${RPC_URL} confirmed on testnet`)
   say(`Seeding ComplyRail contract ${contractId}`)
   const vaspA = Keypair.random()
   const vaspB = Keypair.random()
@@ -147,7 +170,10 @@ async function main() {
   }
 }
 
-main().catch((e) => {
-  console.error(e instanceof Error ? e.message : e)
-  process.exit(1)
-})
+// Only run when executed directly, so the guard can be imported by tests.
+if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).href) {
+  main().catch((e) => {
+    console.error(e instanceof Error ? e.message : e)
+    process.exit(1)
+  })
+}
