@@ -45,6 +45,10 @@ export interface PaymentRecord {
   externalRef?: string
   ivmsVersion?: string
   attestedAt?: number
+  /** Set when the beneficiary VASP raised a query. */
+  queriedAt?: number
+  /** Set when the originator amended the attestation. */
+  amendedAt?: number
   createdAt: number
   /** ledger sequence at submission */
   createdLedger: number

@@ -222,6 +222,10 @@ pub struct Payment {
     pub attested_at: Option<u64>,
     /// Set when `to_vasp` confirms it has checked the IVMS101 payload.
     pub acknowledged_at: Option<u64>,
+    /// Set when `to_vasp` raises a query on the payment.
+    pub queried_at: Option<u64>,
+    /// Set when the originator amends the attestation after a query.
+    pub amended_at: Option<u64>,
     pub created_at: u64,
     /// Ledger sequence at submission, for ordering events against the ledger.
     pub created_ledger: u32,
@@ -1553,6 +1557,8 @@ impl ComplyRail {
             ivms_version: None,
             attested_at: None,
             acknowledged_at: None,
+            queried_at: None,
+            amended_at: None,
             created_at: now,
             created_ledger: env.ledger().sequence(),
             expires_at: now.checked_add(ttl).ok_or(Error::ExpiryOverflow)?,
@@ -1661,6 +1667,7 @@ impl ComplyRail {
         p.attestation_hash = Some(attestation_hash.clone());
         p.ivms_version = Some(ivms_version.clone());
         p.attested_at = Some(now);
+        p.amended_at = Some(now);
         save_payment(&env, &p);
         AttestationAmended {
             id: payment_id,
@@ -1759,6 +1766,7 @@ impl ComplyRail {
             return Err(Error::AlreadyAcknowledged);
         }
         p.status = PaymentStatus::Queried;
+        p.queried_at = Some(env.ledger().timestamp());
         save_payment(&env, &p);
         PaymentQueried {
             id: payment_id,

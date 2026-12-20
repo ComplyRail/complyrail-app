@@ -58,6 +58,8 @@ describe('mapPayment', () => {
     attestation_hash: undefined,
     ivms_version: undefined,
     attested_at: undefined,
+    queried_at: undefined,
+    amended_at: undefined,
     created_at: 100n,
     created_ledger: 42,
     expires_at: 700n,
@@ -88,12 +90,16 @@ describe('mapPayment', () => {
       attestation_hash: new Uint8Array(32).fill(1),
       ivms_version: 'IVMS101.2023',
       attested_at: 200n,
+      queried_at: 250n,
+      amended_at: 260n,
       resolved_at: 300n,
       resolved_ledger: 77,
     })
     expect(p.status).toBe(PaymentStatus.Released)
     expect(p.attestationHash).toBe('01'.repeat(32))
     expect(p.ivmsVersion).toBe('IVMS101.2023')
+    expect(p.queriedAt).toBe(250)
+    expect(p.amendedAt).toBe(260)
     expect(p.resolvedAt).toBe(300)
     expect(p.resolvedLedger).toBe(77)
   })

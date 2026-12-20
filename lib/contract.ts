@@ -47,6 +47,8 @@ export interface RawPayment {
   external_ref?: Uint8Array | null
   ivms_version?: string | null
   attested_at?: bigint | null
+  queried_at?: bigint | null
+  amended_at?: bigint | null
   created_at: bigint
   created_ledger: number
   expires_at: bigint
@@ -82,6 +84,8 @@ export function mapPayment(r: RawPayment): PaymentRecord {
     externalRef: r.external_ref ? bytesToHex(r.external_ref) : undefined,
     ivmsVersion: r.ivms_version ?? undefined,
     attestedAt: optNum(r.attested_at),
+    queriedAt: optNum(r.queried_at),
+    amendedAt: optNum(r.amended_at),
     createdAt: Number(r.created_at),
     createdLedger: Number(r.created_ledger),
     expiresAt: Number(r.expires_at),

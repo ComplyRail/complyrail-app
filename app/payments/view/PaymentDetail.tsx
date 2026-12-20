@@ -217,6 +217,8 @@ export function PaymentDetail({ id }: { id: string }) {
             </Row>
           )}
           {payment.attestedAt && <Row label="Submitted">{new Date(payment.attestedAt * 1000).toLocaleString()}</Row>}
+          {payment.queriedAt && <Row label="Queried">{new Date(payment.queriedAt * 1000).toLocaleString()}</Row>}
+          {payment.amendedAt && <Row label="Amended">{new Date(payment.amendedAt * 1000).toLocaleString()}</Row>}
         </Card>
       )}
 
