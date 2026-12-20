@@ -12,7 +12,7 @@ The workflow (`.github/workflows/deploy-testnet.yml`):
 2. creates a throwaway deployer key and funds it with Friendbot
 3. deploys the contract; the constructor sets your address as admin, so no secret is ever needed
 4. checks that `admin()` returns your address
-5. commits the contract ID to `contracts/deployments/testnet.json`
+5. opens a pull request that updates `contracts/deployments/testnet.json` with the contract ID (the workflow never pushes to `main`; merging the PR publishes the record)
 
 Current deployment: [`CA5T254NPONJHMOA6UWKRPKW2UI3IUOQ6TWUQGP2NFPLAZWOSCVYXS5Q`](https://stellar.expert/explorer/testnet/contract/CA5T254NPONJHMOA6UWKRPKW2UI3IUOQ6TWUQGP2NFPLAZWOSCVYXS5Q)
 
@@ -22,6 +22,10 @@ To deploy from your machine instead (needs the [Stellar CLI](https://developers.
 bash contracts/scripts/deploy-testnet.sh G...YOUR_ADMIN_ADDRESS
 ```
 
+### Deployment record flow
+
+The workflow runs with read-only `contents` access and `pull-requests: write`. After the smoke test it pushes the updated `contracts/deployments/testnet.json` to a `deploy/record-testnet-<contractId>` branch and opens a pull request against `main`; the PR link is printed in the workflow run summary. Nothing is written to `main` by the workflow itself — a maintainer reviews and merges the PR, and the dashboard picks up the record from the published site build on the next deploy.
+
 ## 2. Dashboard and audit index → Vercel
 
 The app uses a Next.js route handler and cannot be deployed as a static GitHub Pages export. Create a Vercel project for this repository and add these GitHub Actions repository secrets so `.github/workflows/deploy-vercel.yml` can deploy production builds:
@@ -30,11 +34,11 @@ The app uses a Next.js route handler and cannot be deployed as a static GitHub P
 - `VERCEL_ORG_ID`: the Vercel team or account ID
 - `VERCEL_PROJECT_ID`: the Vercel project ID
 
-The dashboard reads the contract ID from `contracts/deployments/testnet.json`, so a new contract deployment goes live on the site automatically. To use a different deployment, set `NEXT_PUBLIC_CONTRACT_ID`. All supported environment variables are listed in [`.env.example`](./.env.example); the build runs `npm run check:env` and fails if the contract ID is absent or any configured public value is invalid.
+The dashboard reads the contract ID from `contracts/deployments/testnet.json` as bundled into the published site build, so a new contract deployment goes live once the deployment-record pull request is merged and the site is redeployed. To use a different deployment, set `NEXT_PUBLIC_CONTRACT_ID`. All supported environment variables are listed in [`.env.example`](./.env.example); the build runs `npm run check:env` and fails if the contract ID is absent or any configured public value is invalid.
 
 | Variable | Default |
 |---|---|
-| `NEXT_PUBLIC_CONTRACT_ID` | value in `contracts/deployments/testnet.json` |
+| `NEXT_PUBLIC_CONTRACT_ID` | value in `contracts/deployments/testnet.json` (as published in the site build) |
 | `NEXT_PUBLIC_RPC_URL` | `https://soroban-testnet.stellar.org` |
 | `NEXT_PUBLIC_NETWORK_PASSPHRASE` | `Test SDF Network ; September 2015` |
 | `TURSO_DATABASE_URL` | Turso database URL (`libsql://...`) |

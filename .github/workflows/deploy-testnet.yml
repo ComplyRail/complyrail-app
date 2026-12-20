@@ -14,7 +14,8 @@ on:
         type: string
 
 permissions:
-  contents: write
+  contents: read
+  pull-requests: write
 
 concurrency:
   group: deploy-testnet
@@ -67,6 +68,7 @@ jobs:
 
       - name: Record deployment
         env:
+          GH_TOKEN: ${{ github.token }}
           CONTRACT_ID: ${{ steps.deploy.outputs.contract_id }}
         run: |
           mkdir -p contracts/deployments
@@ -80,11 +82,19 @@ jobs:
             "deployedAt": "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           }
           EOF
+          BRANCH="deploy/record-testnet-$CONTRACT_ID"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "$BRANCH"
           git add contracts/deployments/testnet.json
           git commit -m "chore(deploy): record testnet deployment $CONTRACT_ID"
-          git push
+          git push origin "$BRANCH"
+
+          PR_URL="$(gh pr create \
+            --base main \
+            --head "$BRANCH" \
+            --title "chore(deploy): record testnet deployment $CONTRACT_ID" \
+            --body "Records the testnet deployment of \`$CONTRACT_ID\` (admin \`$ADMIN\`) in \`contracts/deployments/testnet.json\`. Merge to publish the record to the dashboard.")"
 
           {
             echo "## Deployed to testnet"
@@ -94,6 +104,7 @@ jobs:
             echo "| Contract ID | \`$CONTRACT_ID\` |"
             echo "| Admin | \`$ADMIN\` |"
             echo "| Explorer | https://stellar.expert/explorer/testnet/contract/$CONTRACT_ID |"
+            echo "| Record PR | $PR_URL |"
             echo ""
-            echo "Recorded in \`contracts/deployments/testnet.json\`; the dashboard reads it automatically."
+            echo "The deployment record is proposed in a pull request; merge it to publish the record to the dashboard."
           } >> "$GITHUB_STEP_SUMMARY"
