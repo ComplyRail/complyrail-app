@@ -60,6 +60,7 @@ export type AuditEventType =
   | 'thr_set'
   | 'exp_cap'
   | 'min_amt'
+  | 'open_lim'
   | 'admin_chg'
   | 'adm_prop'
   | 'adm_acc'

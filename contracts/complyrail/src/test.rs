@@ -4536,6 +4536,29 @@ fn set_min_amount_emits_min_amt() {
     );
 }
 
+#[test]
+fn set_max_open_per_vasp_emits_open_lim() {
+    let t = setup();
+    t.client.set_max_open_per_vasp(&2);
+    assert_eq!(
+        t.env.events().all().filter_by_contract(&t.client.address),
+        [MaxOpenPerVaspSet {
+            old_limit: DEFAULT_MAX_OPEN_PER_VASP,
+            new_limit: 2,
+        }
+        .to_xdr(&t.env, &t.client.address)]
+    );
+    t.client.set_max_open_per_vasp(&5);
+    assert_eq!(
+        t.env.events().all().filter_by_contract(&t.client.address),
+        [MaxOpenPerVaspSet {
+            old_limit: 2,
+            new_limit: 5,
+        }
+        .to_xdr(&t.env, &t.client.address)]
+    );
+}
+
 // ----- property tests: escrow balance invariants ---------------------------
 
 struct SplitMix64(u64);

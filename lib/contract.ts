@@ -115,6 +115,7 @@ const EVENT_LABELS: Record<AuditEventType, string> = {
   thr_set: 'Threshold set',
   exp_cap: 'Exposure cap set',
   min_amt: 'Minimum amount set',
+  open_lim: 'Open payment limit set',
   admin_chg: 'Admin transferred',
   adm_prop: 'Admin proposed',
   adm_acc: 'Admin accepted',

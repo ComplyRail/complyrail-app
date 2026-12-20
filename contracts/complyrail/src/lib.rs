@@ -21,7 +21,7 @@
 //! sets Travel Rule thresholds, so one compromised key cannot do both.
 //!
 //! Every state change emits an event whose topic matches the dashboard's
-//! audit log types (`vasp_reg`, `vasp_upd`, `thr_set`, `exp_cap`, `min_amt`, `admin_chg`,
+//! audit log types (`vasp_reg`, `vasp_upd`, `thr_set`, `exp_cap`, `min_amt`, `open_lim`, `admin_chg`,
 //! `pay_sub`, `att_sub`, `pay_rel`, `pay_rej`, `pay_canc`, `pay_recl`).
 
 use soroban_sdk::{
@@ -844,6 +844,16 @@ pub struct MinAmountSet {
     pub new_min: i128,
 }
 
+/// Emitted when the admin changes the maximum number of open (held) payments
+/// one originating VASP may have. Carries both limits so the audit log shows
+/// the exact change.
+#[contractevent(topics = ["open_lim"])]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MaxOpenPerVaspSet {
+    pub old_limit: u32,
+    pub new_limit: u32,
+}
+
 #[contractevent(topics = ["admin_chg"])]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AdminChanged {
@@ -1458,10 +1468,16 @@ impl ComplyRail {
         if limit == 0 {
             return Err(Error::InvalidLimit);
         }
+        let old_limit = max_open_per_vasp(&env);
         env.storage()
             .instance()
             .set(&DataKey::MaxOpenPerVasp, &limit);
         bump_instance(&env);
+        MaxOpenPerVaspSet {
+            old_limit,
+            new_limit: limit,
+        }
+        .publish(&env);
         Ok(())
     }
 
