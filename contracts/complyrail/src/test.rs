@@ -632,6 +632,18 @@ fn set_expiry_none_still_clears_expiry() {
 }
 
 #[test]
+fn set_expiry_on_revoked_vasp_is_rejected() {
+    let t = setup();
+    t.client
+        .set_vasp_status(&t.vasp_b, &VaspStatus::Revoked, &s(&t.env, "test reason"));
+    assert_eq!(
+        t.client.try_set_vasp_expiry(&t.vasp_b, &Some(5_000)),
+        Err(Ok(Error::VaspRevoked))
+    );
+    assert_eq!(t.client.get_vasp(&t.vasp_b).expires_at, None);
+}
+
+#[test]
 fn revoking_again_is_allowed() {
     let t = setup();
     t.client

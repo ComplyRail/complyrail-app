@@ -1122,6 +1122,9 @@ impl ComplyRail {
         require_admin(&env)?;
         require_future_expiry(&env, expires_at)?;
         let mut v = load_vasp(&env, &address)?;
+        if v.status == VaspStatus::Revoked {
+            return Err(Error::VaspRevoked);
+        }
         v.expires_at = expires_at;
         save_vasp(&env, &v);
         VaspUpdated {
