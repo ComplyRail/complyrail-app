@@ -58,6 +58,8 @@ To run the indexer manually, send a GET request to `/api/audit/index` with `Auth
 
 It signs as the admin, so it needs a repository secret named `TESTNET_ADMIN_SECRET` that holds the admin's **testnet** secret key (Settings → Secrets and variables → Actions). Never use a mainnet key.
 
+The seed script is idempotent: it writes a run marker to `contracts/deployments/testnet-seed.json` holding the demo VASP addresses and the steps already completed, and a re-run skips those steps. To reset the demo data, delete `contracts/deployments/testnet-seed.json` (and, for a clean contract, redeploy it) and run the workflow again.
+
 ## Asset registry (`config/assets.json`)
 
 The dashboard's asset list comes from `config/assets.json`, read at build time. Change it and rebuild; no code change is needed. Each entry is:
