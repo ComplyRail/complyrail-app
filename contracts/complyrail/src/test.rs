@@ -2916,6 +2916,35 @@ fn duplicate_attestation_hash_keeps_first_owner() {
     );
 }
 
+#[test]
+fn find_payment_by_attestation_after_amend() {
+    let t = setup();
+    let id = submit_held(&t);
+
+    t.client
+        .submit_attestation(&id, &key(&t.env, 7), &s(&t.env, "IVMS101.2023"));
+    assert_eq!(
+        t.client.find_payment_by_attestation(&key(&t.env, 7)),
+        Some(id)
+    );
+
+    t.env.ledger().set_timestamp(1_500);
+    t.client
+        .amend_attestation(&id, &key(&t.env, 9), &s(&t.env, "IVMS101.2025"));
+
+    // The superseded hash keeps pointing at the payment that first recorded it.
+    assert_eq!(
+        t.client.find_payment_by_attestation(&key(&t.env, 7)),
+        Some(id)
+    );
+    // The amended hash resolves to the same payment.
+    assert_eq!(
+        t.client.find_payment_by_attestation(&key(&t.env, 9)),
+        Some(id)
+    );
+    assert_eq!(t.client.find_payment_by_attestation(&key(&t.env, 8)), None);
+}
+
 // ----- cancel --------------------------------------------------------------
 
 #[test]
