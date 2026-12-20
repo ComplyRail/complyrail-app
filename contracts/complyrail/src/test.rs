@@ -883,6 +883,33 @@ fn above_threshold_full_flow() {
 }
 
 #[test]
+fn acknowledge_rejected_at_and_after_expiry() {
+    let t = setup();
+    let id = t.client.submit_payment(
+        &t.vasp_a,
+        &t.vasp_b,
+        &t.beneficiary,
+        &t.token.address,
+        &5_000, &None,
+);
+    t.client
+        .submit_attestation(&id, &key(&t.env, 7), &s(&t.env, "IVMS101.2023"));
+    // exactly at `expires_at` the window is already closed
+    t.env.ledger().set_timestamp(1_000 + DEFAULT_PAYMENT_TTL);
+    assert_eq!(
+        t.client.try_acknowledge_attestation(&id),
+        Err(Ok(Error::PaymentExpired))
+    );
+    // and it stays closed afterwards
+    t.env.ledger().set_timestamp(1_000 + DEFAULT_PAYMENT_TTL + 1);
+    assert_eq!(
+        t.client.try_acknowledge_attestation(&id),
+        Err(Ok(Error::PaymentExpired))
+    );
+    assert!(t.client.get_payment(&id).acknowledged_at.is_none());
+}
+
+#[test]
 fn acknowledge_requires_attestation_and_beneficiary_auth() {
     let t = setup();
     let id = t.client.submit_payment(
