@@ -562,13 +562,19 @@ fn update_threshold_index(env: &Env, asset: &Address, jurisdiction: &String, act
 fn threshold_for(env: &Env, asset: &Address, jurisdiction: &String) -> i128 {
     let exact = DataKey::Threshold(asset.clone(), jurisdiction.clone());
     if let Some(t) = env.storage().persistent().get::<_, i128>(&exact) {
+        // Reading a rule keeps it live: an active rule must never be archived
+        // just because nobody wrote to it for a while.
+        bump_persistent(env, &exact);
         return t;
     }
     let wildcard = DataKey::Threshold(asset.clone(), String::from_str(env, "*"));
-    env.storage()
-        .persistent()
-        .get::<_, i128>(&wildcard)
-        .unwrap_or(0)
+    match env.storage().persistent().get::<_, i128>(&wildcard) {
+        Some(t) => {
+            bump_persistent(env, &wildcard);
+            t
+        }
+        None => 0,
+    }
 }
 
 /// Appends a change to the rule's history, dropping the oldest entries so the

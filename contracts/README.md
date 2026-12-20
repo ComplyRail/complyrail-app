@@ -74,6 +74,14 @@ Soroban archives a persistent entry once its TTL runs out, so an untouched held 
 
 The old fixed 30-day horizon was enough for the 7-day default, but any `payment_ttl` above 30 days let an untouched payment be archived before the originator could reclaim it. The contract instance (TTL config and VASP list) uses the same horizon so it never expires before the payments it governs. The horizon is still capped by the network's maximum entry TTL.
 
+### Storage lifetime (thresholds must not be archived)
+
+Threshold entries (`Threshold(asset, jurisdiction)`) are persistent too, and an archived rule would silently read as `0` — fail closed, so every payment would suddenly need an attestation. Every write (`set_threshold`) and every read (`threshold_for`, which backs `get_threshold` and `submit_payment`) extends the entry's TTL to:
+
+30 days buffer (the same `BUMP_AMOUNT` horizon as payments, without the `payment_ttl` term)
+
+So a rule that is read at least once every 30 days stays live indefinitely; a rule nobody reads or writes for 30 days is archived and reads as `0` again. The horizon is still capped by the network's maximum entry TTL.
+
 Events use the same names as the dashboard's audit log: `vasp_reg`, `vasp_upd`, `thr_set`, `pay_sub`, `att_sub`, `pay_rel`, `pay_rej`, `pay_recl`.
 
 ## Error codes

@@ -3921,6 +3921,43 @@ fn untouched_default_payment_stays_live_until_expiry() {
     assert_eq!(t.client.get_payment(&id).status, PaymentStatus::Reclaimed);
 }
 
+// ----- storage TTL: reading a threshold extends it (issue #220) ------------
+
+/// Remaining live ledgers of a stored threshold rule.
+fn threshold_ttl(env: &Env, contract: &Address, asset: &Address, jurisdiction: &String) -> u32 {
+    env.as_contract(contract, || {
+        env.storage()
+            .persistent()
+            .get_ttl(&DataKey::Threshold(asset.clone(), jurisdiction.clone()))
+    })
+}
+
+#[test]
+fn reading_a_threshold_extends_its_ttl_past_the_horizon() {
+    let t = setup();
+    let a = &t.token.address;
+    let us = s(&t.env, "US");
+    let wildcard = s(&t.env, "*");
+    t.client.set_threshold(a, &wildcard, &1_000);
+
+    // The horizon is the 30-day buffer: 30 * 17_280 ledgers.
+    let horizon = BUMP_AMOUNT;
+    assert!(threshold_ttl(&t.env, &t.client.address, a, &us) >= horizon);
+    assert!(threshold_ttl(&t.env, &t.client.address, a, &wildcard) >= horizon);
+
+    // Advance past the horizon without touching the contract, then read both
+    // the exact rule and the wildcard fallback.
+    for _ in 0..31 {
+        advance_one_day(&t.env);
+    }
+    assert_eq!(t.client.get_threshold(a, &us), 3_000);
+    assert_eq!(t.client.get_threshold(a, &s(&t.env, "SG")), 1_000);
+
+    // Both entries are live again for a full horizon.
+    assert!(threshold_ttl(&t.env, &t.client.address, a, &us) >= horizon);
+    assert!(threshold_ttl(&t.env, &t.client.address, a, &wildcard) >= horizon);
+}
+
 // ----- audit: actor on release / reject events -----------------------------
 
 // `events().all()` only reports the most recent invocation, so each assertion
