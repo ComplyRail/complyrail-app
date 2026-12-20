@@ -4160,6 +4160,29 @@ fn list_payments_by_vasp_paginates_its_own_index() {
     assert_eq!(tail.get(0).unwrap().id, 4);
 }
 
+/// An archived payment entry (its persistent TTL ran out) is skipped by
+/// `list_payments`: the page keeps the remaining ids and never errors.
+#[test]
+fn list_payments_skips_archived_payment_ids() {
+    let t = setup();
+    submit_many(&t, 3); // ids 0, 1, 2
+    t.env.as_contract(&t.client.address, || {
+        t.env.storage().persistent().remove(&DataKey::Payment(1));
+    });
+    assert_eq!(
+        t.client.try_get_payment(&1),
+        Err(Ok(Error::PaymentNotFound))
+    );
+    let page = t.client.list_payments(&0, &10);
+    assert_eq!(page.len(), 2);
+    assert_eq!(page.get(0).unwrap().id, 0);
+    assert_eq!(page.get(1).unwrap().id, 2);
+    // A page that starts on the archived id skips it too.
+    let tail = t.client.list_payments(&1, &10);
+    assert_eq!(tail.len(), 1);
+    assert_eq!(tail.get(0).unwrap().id, 2);
+}
+
 #[test]
 fn list_payments_by_vasp_unknown_vasp_is_empty() {
     let t = setup();
