@@ -1697,6 +1697,9 @@ impl ComplyRail {
             return Err(Error::AlreadyAcknowledged);
         }
         let now = env.ledger().timestamp();
+        if now >= p.expires_at {
+            return Err(Error::PaymentExpired);
+        }
         p.acknowledged_at = Some(now);
         save_payment(&env, &p);
         AttestationAcknowledged {

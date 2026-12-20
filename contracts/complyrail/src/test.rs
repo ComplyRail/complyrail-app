@@ -1635,6 +1635,60 @@ fn attest_at_expiry_is_refused_and_payment_stays_pending() {
 }
 
 #[test]
+fn acknowledge_at_expiry_is_refused_and_emits_no_ack_event() {
+    let t = setup();
+    let id = submit_held(&t);
+    t.client
+        .submit_attestation(&id, &key(&t.env, 7), &s(&t.env, "IVMS101.2023"));
+    let expires_at = t.client.get_payment(&id).expires_at;
+    t.env.ledger().set_timestamp(expires_at);
+
+    assert_eq!(
+        t.client.try_acknowledge_attestation(&id),
+        Err(Ok(Error::PaymentExpired))
+    );
+    // capture events of the failed call before any further contract call
+    let events = t.env.events().all();
+    let contract = t.client.address.clone();
+    let ack = AttestationAcknowledged {
+        id,
+        at: expires_at,
+    };
+    assert!(!events.events().contains(&ack.to_xdr(&t.env, &contract)));
+
+    let p = t.client.get_payment(&id);
+    assert_eq!(p.status, PaymentStatus::Pending);
+    assert_eq!(p.acknowledged_at, None);
+}
+
+#[test]
+fn acknowledge_after_expiry_is_refused_and_emits_no_ack_event() {
+    let t = setup();
+    let id = submit_held(&t);
+    t.client
+        .submit_attestation(&id, &key(&t.env, 7), &s(&t.env, "IVMS101.2023"));
+    let expires_at = t.client.get_payment(&id).expires_at;
+    t.env.ledger().set_timestamp(expires_at + 1);
+
+    assert_eq!(
+        t.client.try_acknowledge_attestation(&id),
+        Err(Ok(Error::PaymentExpired))
+    );
+    // capture events of the failed call before any further contract call
+    let events = t.env.events().all();
+    let contract = t.client.address.clone();
+    let ack = AttestationAcknowledged {
+        id,
+        at: expires_at + 1,
+    };
+    assert!(!events.events().contains(&ack.to_xdr(&t.env, &contract)));
+
+    let p = t.client.get_payment(&id);
+    assert_eq!(p.status, PaymentStatus::Pending);
+    assert_eq!(p.acknowledged_at, None);
+}
+
+#[test]
 fn attest_then_expire_reclaims_and_blocks_release() {
     let t = setup();
     let id = submit_held(&t);
