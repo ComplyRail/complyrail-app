@@ -2876,6 +2876,35 @@ fn pending_index_paging_and_bounds() {
     );
 }
 
+#[test]
+fn pending_index_removal_is_o1_with_large_pending_set() {
+    let t = setup();
+    let n = 60u32;
+    t.client.set_max_open_per_vasp(&n);
+    let mut ids = Vec::new(&t.env);
+    for _ in 0..n {
+        ids.push_back(submit_held(&t));
+    }
+    assert_eq!(t.client.list_pending(&0, &n).len(), n);
+
+    // Removing from the middle moves only the last entry into the freed slot,
+    // so the remaining ids keep submission order.
+    let mid = ids.get(n / 2).unwrap();
+    t.client
+        .reject_payment(&mid, &t.vasp_b, &s(&t.env, "sanctions hit"), &None);
+    let page = t.client.list_pending(&0, &n);
+    assert_eq!(page.len(), n - 1);
+    assert_eq!(page.get(n / 2).unwrap(), ids.get(n - 1).unwrap());
+    assert_eq!(page.get(0).unwrap(), ids.get(0).unwrap());
+
+    // Paging still walks the index in order.
+    let tail = t.client.list_pending(&(n - 3), &10);
+    assert_eq!(tail.len(), 3);
+    assert_eq!(tail.get(0).unwrap(), ids.get(n - 3).unwrap());
+    assert_eq!(tail.get(1).unwrap(), ids.get(n - 2).unwrap());
+    assert_eq!(tail.get(2).unwrap(), ids.get(n - 1).unwrap());
+}
+
 // ----- attestation hash lookup ---------------------------------------------
 
 #[test]
