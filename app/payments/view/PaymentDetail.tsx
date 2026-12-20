@@ -11,11 +11,12 @@ import { useWallet } from '@/components/WalletProvider'
 import { assetSymbol } from '@/lib/config'
 import { formatAddress, fromUnits } from '@/lib/format'
 import { CONTRACT_ERRORS } from '@/lib/errors'
-import { rejectBlockReason, releaseBlockReason } from '@/lib/payment-actions'
+import { reclaimInactiveBlockReason, rejectBlockReason, releaseBlockReason } from '@/lib/payment-actions'
 import {
   buildIvmsPayload,
   canonicalJson,
   reclaimExpired,
+  reclaimInactive,
   rejectPayment,
   releasePayment,
   sha256Hex,
@@ -110,6 +111,7 @@ export function PaymentDetail({ id }: { id: string }) {
   }
   const releaseReason = releaseBlockReason(actionState)
   const rejectReason = rejectBlockReason(actionState, reason)
+  const reclaimInactiveReason = reclaimInactiveBlockReason(actionState)
 
   // Reasons are shown next to disabled controls rather than replacing them, so
   // the user can tell a permission problem from a missing attestation and from
@@ -343,6 +345,18 @@ export function PaymentDetail({ id }: { id: string }) {
             Reclaim expired payment
           </button>
           {!expired && blockedReason('reclaim-reason', `Reclaim unavailable: ${CONTRACT_ERRORS[12]}`)}
+        </div>
+      )}
+
+      {pending && isOriginator && (
+        <div className="mt-4 space-y-1">
+          <button disabled={tx.pending || !!reclaimInactiveReason}
+            onClick={() => act('Funds reclaimed', s => reclaimInactive(s, payment.id))}
+            aria-describedby={reclaimInactiveReason ? 'reclaim-inactive-reason' : undefined}
+            className="w-full px-4 py-3 rounded bg-muted hover:bg-muted/80 font-medium disabled:opacity-50">
+            Reclaim from inactive VASP
+          </button>
+          {reclaimInactiveReason && blockedReason('reclaim-inactive-reason', `Reclaim unavailable: ${reclaimInactiveReason}`)}
         </div>
       )}
     </Shell>

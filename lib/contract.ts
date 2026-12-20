@@ -688,6 +688,11 @@ export function reclaimExpired(signer: Signer, paymentId: string) {
   return write(signer, c => c.reclaim_expired({ payment_id: BigInt(paymentId) }))
 }
 
+/** Reclaim a held payment immediately, before expiry, when the receiving VASP is inactive. */
+export function reclaimInactive(signer: Signer, paymentId: string) {
+  return write(signer, c => c.reclaim_inactive({ payment_id: BigInt(paymentId) }))
+}
+
 /**
  * Close time of the latest ledger on the RPC node, in unix seconds. Use this for
  * expiry checks instead of the browser clock, which may be wrong.

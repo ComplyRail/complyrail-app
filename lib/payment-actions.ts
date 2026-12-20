@@ -43,6 +43,15 @@ export function releaseBlockReason(state: PaymentActionState): BlockReason {
   return null
 }
 
+export function reclaimInactiveBlockReason(state: PaymentActionState): BlockReason {
+  const { payment, address, receivingVaspActive } = state
+  if (payment.status !== PaymentStatus.Pending) return CONTRACT_ERRORS[8]
+  if (!address) return 'Connect your wallet to reclaim this payment.'
+  if (address !== payment.fromVasp) return 'Only the originating VASP can reclaim this payment.'
+  if (receivingVaspActive) return CONTRACT_ERRORS[22]
+  return null
+}
+
 export function rejectBlockReason(state: PaymentActionState, reason: string): BlockReason {
   const { payment, address, admin } = state
   if (payment.status !== PaymentStatus.Pending) return CONTRACT_ERRORS[8]
