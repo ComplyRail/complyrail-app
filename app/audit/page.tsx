@@ -12,6 +12,7 @@ const EVENT_TYPES = [
   { value: 'vasp_upd', label: 'VASP Update' },
   { value: 'thr_set', label: 'Threshold Set' },
   { value: 'exp_cap', label: 'Exposure Cap Set' },
+  { value: 'min_amt', label: 'Minimum Amount Set' },
   { value: 'admin_chg', label: 'Admin Changed' },
   { value: 'adm_prop', label: 'Admin Proposed' },
   { value: 'adm_acc', label: 'Admin Accepted' },

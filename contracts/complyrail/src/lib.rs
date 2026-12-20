@@ -21,7 +21,7 @@
 //! sets Travel Rule thresholds, so one compromised key cannot do both.
 //!
 //! Every state change emits an event whose topic matches the dashboard's
-//! audit log types (`vasp_reg`, `vasp_upd`, `thr_set`, `exp_cap`, `admin_chg`,
+//! audit log types (`vasp_reg`, `vasp_upd`, `thr_set`, `exp_cap`, `min_amt`, `admin_chg`,
 //! `pay_sub`, `att_sub`, `pay_rel`, `pay_rej`, `pay_canc`, `pay_recl`).
 
 use soroban_sdk::{
@@ -835,6 +835,15 @@ pub struct ExposureCapSet {
     pub new_cap: i128,
 }
 
+#[contractevent(topics = ["min_amt"])]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MinAmountSet {
+    #[topic]
+    pub asset: Address,
+    pub old_min: i128,
+    pub new_min: i128,
+}
+
 #[contractevent(topics = ["admin_chg"])]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AdminChanged {
@@ -1407,9 +1416,16 @@ impl ComplyRail {
         if amount < 0 {
             return Err(Error::InvalidAmount);
         }
-        let key = DataKey::MinAmount(asset);
+        let key = DataKey::MinAmount(asset.clone());
+        let old_min: i128 = env.storage().persistent().get(&key).unwrap_or(0);
         env.storage().persistent().set(&key, &amount);
         bump_persistent(&env, &key);
+        MinAmountSet {
+            asset,
+            old_min,
+            new_min: amount,
+        }
+        .publish(&env);
         Ok(())
     }
 

@@ -4510,6 +4510,32 @@ fn set_exposure_cap_emits_exp_cap() {
     );
 }
 
+#[test]
+fn set_min_amount_emits_min_amt() {
+    let t = setup();
+    let token = t.token.address.clone();
+    t.client.set_min_amount(&token, &1_000);
+    assert_eq!(
+        t.env.events().all().filter_by_contract(&t.client.address),
+        [MinAmountSet {
+            asset: token.clone(),
+            old_min: 0,
+            new_min: 1_000,
+        }
+        .to_xdr(&t.env, &t.client.address)]
+    );
+    t.client.set_min_amount(&token, &250);
+    assert_eq!(
+        t.env.events().all().filter_by_contract(&t.client.address),
+        [MinAmountSet {
+            asset: token,
+            old_min: 1_000,
+            new_min: 250,
+        }
+        .to_xdr(&t.env, &t.client.address)]
+    );
+}
+
 // ----- property tests: escrow balance invariants ---------------------------
 
 struct SplitMix64(u64);
