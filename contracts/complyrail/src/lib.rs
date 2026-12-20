@@ -1164,6 +1164,11 @@ impl ComplyRail {
     /// they were submitted under: neither their attestation requirement nor
     /// their release path changes. The old and new values are emitted on
     /// `vasp_upd`.
+    ///
+    /// Metadata policy: `Active` and `Suspended` VASPs may be updated (a
+    /// suspension is reversible, so the record stays correctable). A `Revoked`
+    /// VASP is terminal and its metadata is frozen: the call fails with
+    /// `VaspRevoked`.
     pub fn update_vasp(
         env: Env,
         address: Address,
@@ -1176,6 +1181,9 @@ impl ComplyRail {
         check_max_len(&jurisdiction, MAX_JURISDICTION_LEN)?;
         validate_jurisdiction(&env, &jurisdiction)?;
         let mut v = load_vasp(&env, &address)?;
+        if v.status == VaspStatus::Revoked {
+            return Err(Error::VaspRevoked);
+        }
         let event = VaspMetadataUpdated {
             address: address.clone(),
             old_name: v.name.clone(),

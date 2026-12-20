@@ -8,6 +8,7 @@ import { CopyButton } from '@/components/CopyButton'
 import { ExplorerLink } from '@/components/Notice'
 import { formatAddress } from '@/lib/format'
 import { expiryState } from '@/lib/vasp-expiry'
+import { VaspStatus } from '@/lib/types'
 
 export function VaspDetail({ address }: { address: string }) {
   const { vasp, loading, error } = useVasp(address)
@@ -67,6 +68,15 @@ export function VaspDetail({ address }: { address: string }) {
           )}
         </Row>
       </div>
+
+      <section className="bg-card border border-border rounded-lg p-6 mb-6 text-sm space-y-2">
+        <h2 className="text-lg font-semibold">Metadata updates</h2>
+        <p className="text-muted-foreground">
+          {vasp.status === VaspStatus.Revoked
+            ? 'This VASP is revoked. Revocation is final, so its name and jurisdiction are frozen and can no longer be updated.'
+            : 'Name and jurisdiction can be updated by the admin while this VASP is active or suspended. A revoked VASP’s metadata is frozen.'}
+        </p>
+      </section>
 
       <section className="bg-card border border-border rounded-lg p-6 text-sm space-y-3">
         <div>
