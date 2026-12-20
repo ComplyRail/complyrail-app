@@ -821,6 +821,102 @@ fn wildcard_threshold_boundary() {
     }
 }
 
+// ----- beneficiary-jurisdiction rule (#222) --------------------------------
+
+/// Registers a VASP in `jurisdiction` with `mint` tokens and returns its address.
+fn vasp_in(t: &Setup, name: &str, jurisdiction: &str, seed: u8, mint: i128) -> Address {
+    let addr = Address::generate(&t.env);
+    t.client.register_vasp(
+        &addr,
+        &s(&t.env, name),
+        &s(&t.env, jurisdiction),
+        &key(&t.env, seed),
+        &None,
+    );
+    StellarAssetClient::new(&t.env, &t.token.address).mint(&addr, &mint);
+    addr
+}
+
+/// Stricter-of-the-two: the lower of the originator's and the beneficiary's
+/// jurisdiction thresholds decides whether an attestation is required.
+#[test]
+fn stricter_of_two_jurisdictions_governs_attestation() {
+    let t = setup();
+    let token = t.token.address.clone();
+    // US = 3_000 (from setup), SG = 1_000, JP = 5_000, DE has no rule (0).
+    t.client.set_threshold(&token, &s(&t.env, "SG"), &1_000);
+    t.client.set_threshold(&token, &s(&t.env, "JP"), &5_000);
+    let sg = vasp_in(&t, "Lion Remit", "SG", 3, 100_000);
+    let jp = vasp_in(&t, "Sakura Pay", "JP", 4, 100_000);
+    let de = vasp_in(&t, "Rhein Transfer", "DE", 5, 100_000);
+
+    // (origin, beneficiary, amount, expected requires_attestation)
+    let cases: &[(Address, Address, i128, bool)] = &[
+        // US (3_000) -> GB (no rule, 0): stricter is 0 -> always held.
+        (t.vasp_a.clone(), t.vasp_b.clone(), 1, true),
+        // GB (0) -> US (3_000): stricter is 0 -> always held.
+        (t.vasp_b.clone(), t.vasp_a.clone(), 1, true),
+        // US (3_000) -> SG (1_000): stricter is 1_000.
+        (t.vasp_a.clone(), sg.clone(), 999, false),
+        (t.vasp_a.clone(), sg.clone(), 1_000, true),
+        // SG (1_000) -> US (3_000): stricter is 1_000.
+        (sg.clone(), t.vasp_a.clone(), 999, false),
+        (sg.clone(), t.vasp_a.clone(), 1_000, true),
+        // US (3_000) -> JP (5_000): stricter is 3_000.
+        (t.vasp_a.clone(), jp.clone(), 2_999, false),
+        (t.vasp_a.clone(), jp.clone(), 3_000, true),
+        // JP (5_000) -> US (3_000): stricter is 3_000.
+        (jp.clone(), t.vasp_a.clone(), 2_999, false),
+        (jp.clone(), t.vasp_a.clone(), 3_000, true),
+        // SG (1_000) -> JP (5_000): stricter is 1_000.
+        (sg.clone(), jp.clone(), 999, false),
+        (sg.clone(), jp.clone(), 1_000, true),
+        // JP (5_000) -> SG (1_000): stricter is 1_000.
+        (jp.clone(), sg.clone(), 999, false),
+        (jp.clone(), sg.clone(), 1_000, true),
+        // SG (1_000) -> DE (no rule, 0): stricter is 0 -> always held.
+        (sg.clone(), de.clone(), 1, true),
+        // DE (0) -> SG (1_000): stricter is 0 -> always held.
+        (de.clone(), sg.clone(), 1, true),
+        // JP (5_000) -> DE (0): stricter is 0 -> always held.
+        (jp.clone(), de.clone(), 1, true),
+        // DE (0) -> JP (5_000): stricter is 0 -> always held.
+        (de.clone(), jp.clone(), 1, true),
+    ];
+
+    for (origin, beneficiary_vasp, amount, expected) in cases {
+        let id = t.client.submit_payment(
+            origin,
+            beneficiary_vasp,
+            &t.beneficiary,
+            &token,
+            amount,
+            &None,
+        );
+        assert_eq!(
+            t.client.get_payment(&id).requires_attestation,
+            *expected,
+            "amount {amount}"
+        );
+    }
+}
+
+/// The beneficiary's jurisdiction alone can force an attestation that the
+/// originator's jurisdiction would not have required.
+#[test]
+fn beneficiary_jurisdiction_can_raise_requirement() {
+    let t = setup();
+    let token = t.token.address.clone();
+    // JP = 5_000, US = 3_000. Originator US, beneficiary JP: 3_000 is held
+    // even though it is below JP's own 5_000 threshold.
+    t.client.set_threshold(&token, &s(&t.env, "JP"), &5_000);
+    let jp = vasp_in(&t, "Sakura Pay", "JP", 4, 100_000);
+    let id = t
+        .client
+        .submit_payment(&t.vasp_a, &jp, &t.beneficiary, &token, &3_000, &None);
+    assert!(t.client.get_payment(&id).requires_attestation);
+}
+
 // ----- payments ------------------------------------------------------------
 
 #[test]

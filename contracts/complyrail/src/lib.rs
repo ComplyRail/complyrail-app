@@ -1542,6 +1542,9 @@ impl ComplyRail {
     /// Originating VASP sends `amount` of `asset` towards `beneficiary` at
     /// `to_vasp`. Tokens move into escrow. Below-threshold payments settle in
     /// the same call; others stay `Pending`. Returns the payment id.
+    ///
+    /// The threshold that applies is the stricter (lower) of the originator's
+    /// and the beneficiary VASP's jurisdiction thresholds.
     pub fn submit_payment(
         env: Env,
         from_vasp: Address,
@@ -1568,12 +1571,23 @@ impl ComplyRail {
             return Err(Error::SameVasp);
         }
         let origin = require_active_vasp(&env, &from_vasp)?;
-        require_active_vasp(&env, &to_vasp)?;
+        let destination = require_active_vasp(&env, &to_vasp)?;
         if !Self::is_asset_allowed(env.clone(), asset.clone()) {
             return Err(Error::AssetNotAllowed);
         }
 
-        let requires_attestation = amount >= threshold_for(&env, &asset, &origin.jurisdiction);
+        // Stricter-of-the-two rule: a payment needs an attestation when it is
+        // at or above the threshold of *either* the originator's or the
+        // beneficiary VASP's jurisdiction. The lower threshold wins, so a
+        // payment cannot dodge a strict rule by routing through a lax one.
+        let origin_threshold = threshold_for(&env, &asset, &origin.jurisdiction);
+        let beneficiary_threshold = threshold_for(&env, &asset, &destination.jurisdiction);
+        let effective_threshold = if origin_threshold < beneficiary_threshold {
+            origin_threshold
+        } else {
+            beneficiary_threshold
+        };
+        let requires_attestation = amount >= effective_threshold;
         if requires_attestation {
             let cap_key = DataKey::ExposureCap(from_vasp.clone(), asset.clone());
             if let Some(cap) = env.storage().persistent().get::<_, i128>(&cap_key) {

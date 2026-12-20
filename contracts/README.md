@@ -5,7 +5,7 @@ On-chain FATF Travel Rule enforcement for Stellar anchors. One contract combines
 | Part | What it does |
 |---|---|
 | **VASP registry** | Admin registers Virtual Asset Service Providers (name, jurisdiction, encryption key, optional expiry) and can suspend, revoke or re-activate them. |
-| **Thresholds** | Per `(asset, jurisdiction)` amount at or above which a payment needs a Travel Rule attestation. `"*"` is the fallback jurisdiction. If nothing is configured, the threshold is `0` (fail closed: every payment needs an attestation). |
+| **Thresholds** | Per `(asset, jurisdiction)` amount at or above which a payment needs a Travel Rule attestation. `"*"` is the fallback jurisdiction. If nothing is configured, the threshold is `0` (fail closed: every payment needs an attestation). A payment uses the stricter (lower) of the originator's and the beneficiary VASP's jurisdiction thresholds. |
 | **Escrow** | `submit_payment` moves tokens from the originating VASP into the contract. Below-threshold payments settle in the same call. Others are held until released, rejected (refund) or reclaimed after expiry. |
 | **Attestations** | The originating VASP records a sha256 hash of the IVMS101 payload it sent off-chain, plus the IVMS101 version. No personal data goes on-chain. |
 
@@ -42,7 +42,7 @@ originator VASP                     contract                      beneficiary VA
 | `remove_threshold(asset, jurisdiction)` | threshold admin | Fails with `ThresholdNotFound` if no threshold is set for that jurisdiction |
 | `list_thresholds` | – | `(asset, jurisdiction, amount)` for every rule above 0 |
 | `threshold_history(asset, jurisdiction, start, limit)` | – | Durable changelog per rule, oldest first. Keeps the last 100 changes; `seq` shows trimmed gaps. `limit` is capped at 100. |
-| `submit_payment(from_vasp, to_vasp, beneficiary, asset, amount) -> id` | from_vasp | both VASPs must be active |
+| `submit_payment(from_vasp, to_vasp, beneficiary, asset, amount) -> id` | from_vasp | both VASPs must be active; the attestation threshold is the stricter (lower) of the originator's and the beneficiary VASP's jurisdiction thresholds — see [Beneficiary-jurisdiction rule](#beneficiary-jurisdiction-rule) |
 | `submit_attestation(id, hash, ivms_version)` | from_vasp | once per payment; only before `expires_at` |
 | `release_payment(id, caller)` | to_vasp or admin | requires attestation if over threshold; only before `expires_at` |
 | `reject_payment(id, caller, reason, evidence_hash?)` | to_vasp or admin | refunds originator; `reason` must not be empty or whitespace-only (`InvalidInput`), max 256 bytes; `evidence_hash` is the sha256 of the off-chain evidence document (UTF-8 JSON), emitted in `pay_rej` |
@@ -50,6 +50,41 @@ originator VASP                     contract                      beneficiary VA
 | `get_payment`, `payment_count` | – | read |
 | `list_payments(start, limit)` | – | ids `start..start+limit`, ascending; `limit` capped at 100 |
 | `list_payments_by_vasp(vasp, start, limit)` | – | that VASP's payments (as originator or beneficiary), in submission order; same cap (100) |
+
+### Beneficiary-jurisdiction rule
+
+`submit_payment` decides whether a payment needs a Travel Rule attestation by
+comparing `amount` against the threshold of **both** VASPs' jurisdictions and
+using the **stricter (lower)** of the two:
+
+```
+effective_threshold = min(
+    threshold_for(asset, origin.jurisdiction),
+    threshold_for(asset, beneficiary_vasp.jurisdiction),
+)
+requires_attestation = amount >= effective_threshold
+```
+
+Each side is resolved with the usual lookup: exact jurisdiction first, then
+the `"*"` wildcard, then `0` (fail closed). A jurisdiction with no rule
+therefore contributes `0`, which makes the payment always require an
+attestation.
+
+Why stricter-of-the-two, and not the alternatives:
+
+| Option | Behaviour | Why not / why |
+|---|---|---|
+| Origin-only (previous) | Only `origin.jurisdiction` is checked | A payment from a lax jurisdiction into a strict one skips the strict jurisdiction's rule entirely — the beneficiary's regulator never sees an attestation. |
+| Beneficiary-only | Only `beneficiary_vasp.jurisdiction` is checked | The mirror image: an originator in a strict jurisdiction can route through a lax beneficiary and avoid its own rule. |
+| **Stricter-of-the-two (chosen)** | The lower threshold of the two applies | Neither side can be used to dodge the other's rule. It is monotone: adding a rule to either jurisdiction can only make attestations more likely, never fewer. |
+
+Consequences worth knowing:
+
+- A VASP in a jurisdiction with no rule (threshold `0`) paired with any other
+  VASP always requires an attestation, because `min(0, x) == 0`.
+- The rule is symmetric: `A -> B` and `B -> A` use the same threshold.
+- The threshold is evaluated at submission time from the jurisdictions the two
+  VASPs have then; later `update_vasp` calls do not change a pending payment.
 
 ### Release and reclaim windows
 
