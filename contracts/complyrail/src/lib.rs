@@ -152,7 +152,13 @@ pub enum Error {
     /// The originating VASP already has the maximum number of held payments open.
     OpenLimitReached = 30,
     InvalidLimit = 31,
+    /// The payment has used up its allowed query/amend cycles.
+    QueryLimitReached = 39,
 }
+
+/// Default cap on query/amend cycles a single payment may go through.
+/// Admin can change it with `set_max_query_cycles`.
+pub const DEFAULT_MAX_QUERY_CYCLES: u32 = 5;
 
 /// Upper bound on the reason attached to a status change, in bytes.
 pub const MAX_REASON_LEN: u32 = 256;
@@ -275,6 +281,10 @@ enum DataKey {
     MinAmount(Address),
     /// Per-(originator, asset) sum of currently held (pending) amounts.
     Exposure(Address, Address),
+    /// Admin-set cap on query/amend cycles per payment.
+    MaxQueryCycles,
+    /// Number of query/amend cycles a payment has used.
+    QueryCount(u64),
 }
 
 /// One configured threshold rule, as stored in the threshold index.
