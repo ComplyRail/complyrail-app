@@ -397,6 +397,45 @@ fn cancel_proposal_blocks_accept() {
 }
 
 #[test]
+fn accept_admin_inside_expiry_window_succeeds() {
+    let t = setup();
+    let new_admin = Address::generate(&t.env);
+    t.client.propose_admin(&new_admin);
+    assert_eq!(
+        t.client.pending_admin_expires_at(),
+        Some(1_000 + ADMIN_PROPOSAL_TTL)
+    );
+    // one second before the TTL elapses the proposal is still acceptable
+    t.env.ledger().set_timestamp(1_000 + ADMIN_PROPOSAL_TTL - 1);
+    t.client.accept_admin(&new_admin);
+    assert_eq!(t.client.admin(), new_admin);
+    assert_eq!(t.client.pending_admin(), None);
+    assert_eq!(t.client.pending_admin_expires_at(), None);
+}
+
+#[test]
+fn accept_admin_after_expiry_fails_and_emits_adm_exp() {
+    let t = setup();
+    let new_admin = Address::generate(&t.env);
+    t.client.propose_admin(&new_admin);
+    t.env.ledger().set_timestamp(1_000 + ADMIN_PROPOSAL_TTL);
+    let r = t.client.try_accept_admin(&new_admin);
+    assert_eq!(r, Err(Ok(Error::AdminProposalExpired)));
+    // the lapsed proposal is cleared and the admin is unchanged
+    assert_eq!(t.client.admin(), t.admin);
+    assert_eq!(t.client.pending_admin(), None);
+    assert_eq!(t.client.pending_admin_expires_at(), None);
+    assert_eq!(
+        t.env.events().all().filter_by_contract(&t.client.address),
+        [AdminProposalExpired {
+            proposed: new_admin,
+            expired_at: 1_000 + ADMIN_PROPOSAL_TTL,
+        }
+        .to_xdr(&t.env, &t.client.address)]
+    );
+}
+
+#[test]
 fn cancel_without_proposal_fails() {
     let t = setup();
     let r = t.client.try_cancel_admin_proposal();
