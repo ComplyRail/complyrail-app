@@ -1921,10 +1921,15 @@ impl ComplyRail {
     /// Originating VASP withdraws a held payment before any attestation was
     /// submitted. Funds return to the originator immediately, without waiting
     /// for the reclaim window.
+    ///
+    /// Allowed while `Pending` or `Queried`: a query is the beneficiary asking
+    /// for more information, and the originator may answer it by withdrawing
+    /// instead of amending. A payment that already carries an attestation
+    /// cannot be cancelled (see docs/queried-withdrawal.md).
     pub fn cancel_payment(env: Env, payment_id: u64) -> Result<(), Error> {
         let mut p = load_payment(&env, payment_id)?;
         p.from_vasp.require_auth();
-        require_pending(&p)?;
+        require_open(&p)?;
         if p.attestation_hash.is_some() {
             return Err(Error::AlreadyAttested);
         }

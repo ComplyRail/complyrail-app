@@ -2999,6 +2999,51 @@ fn cancel_after_attestation_is_rejected() {
 }
 
 #[test]
+fn cancel_queried_payment_refunds_originator() {
+    let t = setup();
+    let id = submit_held(&t);
+    t.client
+        .query_payment(&id, &s(&t.env, "originator name missing"));
+    assert_eq!(t.client.get_payment(&id).status, PaymentStatus::Queried);
+
+    t.client.cancel_payment(&id);
+
+    let p = t.client.get_payment(&id);
+    assert_eq!(p.status, PaymentStatus::Cancelled);
+    assert_eq!(p.resolved_at, Some(1_000));
+    assert_eq!(t.token.balance(&t.vasp_a), 1_000_000);
+    assert_eq!(t.token.balance(&t.client.address), 0);
+    assert_eq!(t.token.balance(&t.beneficiary), 0);
+
+    // a cancelled queried payment cannot be resolved again
+    assert_eq!(
+        t.client.try_cancel_payment(&id),
+        Err(Ok(Error::PaymentNotPending))
+    );
+    assert_eq!(
+        t.client.try_release_payment(&id, &t.vasp_b),
+        Err(Ok(Error::PaymentNotPending))
+    );
+}
+
+#[test]
+fn cancel_queried_payment_after_attestation_is_rejected() {
+    let t = setup();
+    let id = submit_held(&t);
+    t.client
+        .submit_attestation(&id, &key(&t.env, 7), &s(&t.env, "IVMS101.2023"));
+    t.client
+        .query_payment(&id, &s(&t.env, "originator name missing"));
+
+    assert_eq!(
+        t.client.try_cancel_payment(&id),
+        Err(Ok(Error::AlreadyAttested))
+    );
+    assert_eq!(t.client.get_payment(&id).status, PaymentStatus::Queried);
+    assert_eq!(t.token.balance(&t.client.address), 5_000);
+}
+
+#[test]
 fn cancel_settled_payment_is_rejected() {
     let t = setup();
     // below threshold: already released at submission
