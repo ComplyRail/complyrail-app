@@ -33,8 +33,8 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-deny
-      - name: Advisories
-        run: cargo deny check advisories
+      - name: Dependency policy (advisories, licenses, bans, sources)
+        run: cargo deny check advisories licenses bans sources
       - uses: stellar/stellar-cli@v30.0.1
       - name: Build WASM
         run: stellar contract build

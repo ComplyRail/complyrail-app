@@ -1,6 +1,6 @@
 # cargo-deny policy for the ComplyRail contract.
 #
-# Run locally with:  cargo deny check advisories
+# Run locally with:  cargo deny check
 # CI runs the same check in .github/workflows/contracts.yml.
 #
 # Any vulnerability advisory fails the job, whatever its severity. That is
@@ -22,3 +22,35 @@ ignore = [
     # soroban-sdk bump. Owner: contracts maintainers.
     { id = "RUSTSEC-2026-0387", reason = "crypto-bigint 0.5.5 via soroban-sdk 29.0.1; no fixed release reachable until soroban-sdk upgrade" },
 ]
+
+[licenses]
+version = 2
+# Only permissive licences compatible with the Apache-2.0 contract crate.
+allow = [
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "MIT",
+    "MPL-2.0",
+    "Unicode-3.0",
+    "Zlib",
+]
+confidence-threshold = 0.9
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+# Duplicate crates are tolerated (soroban-sdk pulls several major lines), but
+# these crates are not allowed anywhere in the dependency graph.
+deny = [
+    { name = "openssl" },
+    { name = "openssl-sys" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []
