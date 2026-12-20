@@ -1,17 +1,41 @@
 'use client'
 
+import { useState } from 'react'
 import Link from 'next/link'
-import { useLedgerClock, useVasp } from '@/lib/hooks'
+import { useLedgerClock, useRole, useVasp } from '@/lib/hooks'
 import { StatusBadge } from '@/components/StatusBadge'
 import { ClockWarning } from '@/components/ClockWarning'
 import { CopyButton } from '@/components/CopyButton'
-import { ExplorerLink } from '@/components/Notice'
-import { formatAddress } from '@/lib/format'
+import { ExplorerLink, TxStatus, useTx } from '@/components/Notice'
+import { useWallet } from '@/components/WalletProvider'
+import { formatAddress, vaspKeyError } from '@/lib/format'
+import { rotateVaspKey } from '@/lib/contract'
 import { expiryState } from '@/lib/vasp-expiry'
 
 export function VaspDetail({ address }: { address: string }) {
-  const { vasp, loading, error } = useVasp(address)
+  const { vasp, loading, error, reload } = useVasp(address)
   const clock = useLedgerClock()
+  const { address: walletAddress } = useWallet()
+  const { role } = useRole(walletAddress)
+  const tx = useTx()
+  const [rotating, setRotating] = useState(false)
+  const [newKey, setNewKey] = useState('')
+  const isAdmin = role === 'admin'
+  const keyError = newKey ? vaspKeyError(newKey.trim()) : null
+  const canRotate = !!newKey.trim() && !keyError && !tx.pending
+
+  const submitRotation = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!canRotate) return
+    const ok = await tx.run(`Rotated encryption key for ${vasp?.name ?? formatAddress(address)}`, s =>
+      rotateVaspKey(s, address, newKey.trim().toLowerCase()).then(() => true),
+    )
+    if (ok) {
+      setNewKey('')
+      setRotating(false)
+      reload()
+    }
+  }
 
   if (loading) {
     return (
@@ -83,6 +107,54 @@ export function VaspDetail({ address }: { address: string }) {
           </div>
         ) : (
           <p className="text-muted-foreground">No encryption key is registered for this VASP.</p>
+        )}
+
+        {isAdmin && (
+          <div className="pt-2 border-t border-border space-y-3">
+            {!rotating ? (
+              <button
+                type="button"
+                onClick={() => setRotating(true)}
+                className="px-3 py-1.5 bg-primary text-primary-foreground rounded text-xs hover:opacity-90"
+              >
+                Rotate encryption key
+              </button>
+            ) : (
+              <form onSubmit={submitRotation} className="space-y-2">
+                <label htmlFor="rotate-key" className="block font-medium">
+                  New encryption key (32 bytes, 64 hex characters)
+                </label>
+                <input
+                  id="rotate-key"
+                  value={newKey}
+                  onChange={e => setNewKey(e.target.value)}
+                  placeholder="64 hex characters"
+                  className="w-full px-3 py-1.5 border border-border rounded bg-background font-mono text-xs"
+                />
+                {keyError && <p className="text-red-600 text-xs">{keyError}</p>}
+                <div className="flex gap-2">
+                  <button
+                    type="submit"
+                    disabled={!canRotate}
+                    className="px-3 py-1.5 bg-primary text-primary-foreground rounded text-xs hover:opacity-90 disabled:opacity-50"
+                  >
+                    Confirm rotation
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRotating(false)
+                      setNewKey('')
+                    }}
+                    className="px-3 py-1.5 border border-border rounded text-xs"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </form>
+            )}
+            <TxStatus pending={tx.pending} error={tx.error} done={tx.done} txHash={tx.txHash} resourceFee={tx.resourceFee} />
+          </div>
         )}
       </section>
     </Shell>

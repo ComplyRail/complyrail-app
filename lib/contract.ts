@@ -606,6 +606,16 @@ export function registerVasp(
   )
 }
 
+/** Replace a VASP's IVMS101 encryption key (admin only). Validates the 32-byte hex key. */
+export function rotateVaspKey(signer: Signer, address: string, newKeyHex: string) {
+  return write(signer, c =>
+    c.rotate_vasp_key({
+      address,
+      new_key: Buffer.from(parseVaspKey(newKeyHex)),
+    }),
+  )
+}
+
 export function setVaspStatus(signer: Signer, address: string, status: VaspStatus, reason: string) {
   return write(signer, c => c.set_vasp_status({ address, status: vaspStatusArg(status), reason }))
 }

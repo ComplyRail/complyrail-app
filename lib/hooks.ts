@@ -171,7 +171,7 @@ export function useVasp(address: string) {
     null,
     `vasp:${address}`,
   )
-  return { vasp: q.data, loading: q.loading, error: q.error }
+  return { vasp: q.data, loading: q.loading, error: q.error, reload: q.reload }
 }
 
 const EMPTY_PAGE: PaymentPage = { payments: [], nextCursor: 0, total: 0 }
