@@ -1877,7 +1877,7 @@ impl ComplyRail {
         start_id: u64,
         limit: u64,
     ) -> Result<u64, Error> {
-        require_admin(&env)?;
+        let admin_addr = require_admin(&env)?;
         if limit > MAX_REFUND_BATCH {
             return Err(Error::BatchTooLarge);
         }
@@ -1907,7 +1907,7 @@ impl ComplyRail {
                         reason: String::from_str(&env, "receiver_inactive"),
                         evidence_hash: None,
                         resolved_ledger: env.ledger().sequence(),
-                                by: admin(&env)?,
+                                by: admin_addr.clone(),
         }
                     .publish(&env);
                 }

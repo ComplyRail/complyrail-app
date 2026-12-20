@@ -2516,6 +2516,37 @@ fn admin_refunds_pending_for_inactive_vasp_in_batches() {
 }
 
 #[test]
+fn refund_batch_emits_rejected_events_with_admin_as_by() {
+    let t = setup();
+    let token = t.token.address.clone();
+    for _ in 0..2 {
+        t.client
+            .submit_payment(&t.vasp_a, &t.vasp_b, &t.beneficiary, &token, &5_000, &None);
+    }
+    t.client
+        .set_vasp_status(&t.vasp_b, &VaspStatus::Revoked, &s(&t.env, "test reason"));
+    let contract = t.client.address.clone();
+    let before = t.env.events().all().filter_by_contract(&contract).events();
+
+    t.client.refund_pending_for_vasp(&t.vasp_b, &0, &2);
+
+    let emitted = t.env.events().all().filter_by_contract(&contract);
+    let events = emitted.events();
+    assert_eq!(events.len(), before.len() + 2);
+    for id in [0u64, 1u64] {
+        let expected = PaymentRejected {
+            id,
+            asset: token.clone(),
+            reason: s(&t.env, "receiver_inactive"),
+            evidence_hash: None,
+            resolved_ledger: t.env.ledger().sequence(),
+            by: t.admin.clone(),
+        };
+        assert!(events.contains(&expected.to_xdr(&t.env, &contract)));
+    }
+}
+
+#[test]
 fn refund_batch_limits_enforced() {
     let t = setup();
     t.client.set_vasp_status(&t.vasp_b, &VaspStatus::Revoked, &s(&t.env, "test reason"));
