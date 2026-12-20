@@ -3614,6 +3614,47 @@ fn pause_keeps_reject_and_reclaim_available() {
 }
 
 #[test]
+fn pause_keeps_reclaim_inactive_and_cancel_available() {
+    let t = setup();
+    let to_reclaim_inactive = t.client.submit_payment(
+        &t.vasp_a,
+        &t.vasp_b,
+        &t.beneficiary,
+        &t.token.address,
+        &5_000,
+        &None,
+    );
+    let to_cancel = t.client.submit_payment(
+        &t.vasp_a,
+        &t.vasp_b,
+        &t.beneficiary,
+        &t.token.address,
+        &5_000,
+        &None,
+    );
+
+    t.client.set_paused(&true);
+    assert!(t.client.is_paused());
+
+    // The receiver goes inactive while the contract is paused.
+    t.client
+        .set_vasp_status(&t.vasp_b, &VaspStatus::Suspended, &s(&t.env, "test reason"));
+
+    t.client.reclaim_inactive(&to_reclaim_inactive);
+    assert_eq!(
+        t.client.get_payment(&to_reclaim_inactive).status,
+        PaymentStatus::Reclaimed
+    );
+
+    t.client.cancel_payment(&to_cancel);
+    assert_eq!(
+        t.client.get_payment(&to_cancel).status,
+        PaymentStatus::Cancelled
+    );
+    assert_eq!(t.token.balance(&t.vasp_a), 1_000_000);
+}
+
+#[test]
 fn unpause_restores_submit_and_release() {
     let t = setup();
     let held = t.client.submit_payment(
