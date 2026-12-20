@@ -2300,6 +2300,60 @@ fn rotate_key_requires_admin_auth() {
     client.rotate_vasp_key(&Address::generate(&env), &key(&env, 5));
 }
 
+// ----- weak X25519 keys (#214) ---------------------------------------------
+
+fn low_order_key(env: &Env, index: usize) -> BytesN<32> {
+    BytesN::from_array(env, &LOW_ORDER_X25519[index])
+}
+
+#[test]
+fn register_vasp_rejects_all_zero_key() {
+    let t = setup();
+    let who = Address::generate(&t.env);
+    let r = t.client.try_register_vasp(
+        &who,
+        &s(&t.env, "Zero Key"),
+        &s(&t.env, "US"),
+        &key(&t.env, 0),
+        &None,
+    );
+    assert_eq!(r, Err(Ok(Error::InvalidInput)));
+}
+
+#[test]
+fn register_vasp_rejects_low_order_keys() {
+    let t = setup();
+    for i in 1..LOW_ORDER_X25519.len() {
+        let who = Address::generate(&t.env);
+        let r = t.client.try_register_vasp(
+            &who,
+            &s(&t.env, "Low Order"),
+            &s(&t.env, "US"),
+            &low_order_key(&t.env, i),
+            &None,
+        );
+        assert_eq!(r, Err(Ok(Error::InvalidInput)));
+    }
+}
+
+#[test]
+fn rotate_vasp_key_rejects_all_zero_key() {
+    let t = setup();
+    let r = t.client.try_rotate_vasp_key(&t.vasp_a, &key(&t.env, 0));
+    assert_eq!(r, Err(Ok(Error::InvalidInput)));
+}
+
+#[test]
+fn rotate_vasp_key_rejects_low_order_keys() {
+    let t = setup();
+    for i in 1..LOW_ORDER_X25519.len() {
+        let r = t
+            .client
+            .try_rotate_vasp_key(&t.vasp_a, &low_order_key(&t.env, i));
+        assert_eq!(r, Err(Ok(Error::InvalidInput)));
+    }
+}
+
 // ----- metadata updates (#47) ----------------------------------------------
 
 #[test]

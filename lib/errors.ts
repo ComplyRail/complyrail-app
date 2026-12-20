@@ -17,7 +17,7 @@ export const CONTRACT_ERRORS: Record<number, string> = {
   15: 'This VASP has been revoked and cannot be changed again',
   16: 'A reason is required to suspend or revoke a VASP',
   17: 'The reason is too long (256 bytes maximum)',
-  18: 'One of the values is not valid, for example an expiry date that has already passed',
+  18: 'One of the values is not valid, for example an expiry date that has already passed or an all-zero/low-order encryption key',
   19: 'There is no threshold set for that jurisdiction',
   20: 'That jurisdiction is not on the allowed list',
   21: 'A VASP needs a real jurisdiction; "*" and empty values are not allowed',
