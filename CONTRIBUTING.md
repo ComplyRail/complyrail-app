@@ -87,6 +87,25 @@ ComplyRail issues are part of the Stellar Wave programme.
 - Describe what changed and how you tested it. Include screenshots for UI changes.
 - Make sure the commands in section 3 pass before you ask for review. CI runs the same checks.
 
-## 8. Need help?
+## 8. Dependency audit and accepted exceptions
+
+CI runs `npm audit --omit=dev --audit-level=high` in the `lint-and-type` job. Any high or critical advisory in a production dependency fails the build.
+
+Run the same check locally before opening a PR:
+
+```bash
+npm audit --omit=dev --audit-level=high
+```
+
+If an advisory cannot be fixed right away (no patched version, or the fix needs a breaking upgrade), record it as an accepted exception instead of silently ignoring it:
+
+1. Add an entry to `docs/audit-exceptions.md` with the advisory ID (GHSA or CVE), the affected package and version range, the severity, the date it was reviewed, and the reason it is accepted.
+2. Name an owner and a review date (no more than 90 days out) so the exception is revisited.
+3. Describe the mitigation or why the vulnerable code path is not reachable in ComplyRail.
+4. Link the tracking issue for the upgrade that will remove the exception.
+
+Exceptions are reviewed in the PR that adds them. Do not add `npm audit` suppressions to CI or `package.json` without a matching entry in `docs/audit-exceptions.md`.
+
+## 9. Need help?
 
 Open a GitHub issue or comment on the issue you're working on. For questions about the contract or deployment, see [contracts/README.md](contracts/README.md) and [DEPLOYMENT.md](DEPLOYMENT.md).
