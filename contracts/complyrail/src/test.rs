@@ -2487,6 +2487,84 @@ fn reclaim_inactive_rejected_while_receiver_active() {
 }
 
 #[test]
+fn reclaim_inactive_rejected_while_payment_queried() {
+    let t = setup();
+    let id = t.client.submit_payment(
+        &t.vasp_a,
+        &t.vasp_b,
+        &t.beneficiary,
+        &t.token.address,
+        &5_000, &None,
+);
+    t.client
+        .query_payment(&id, &s(&t.env, "originator name missing"));
+    t.client.set_vasp_status(&t.vasp_b, &VaspStatus::Revoked, &s(&t.env, "test reason"));
+
+    let r = t.client.try_reclaim_inactive(&id);
+    assert_eq!(r, Err(Ok(Error::PaymentNotPending)));
+    assert_eq!(t.client.get_payment(&id).status, PaymentStatus::Queried);
+    assert_eq!(t.token.balance(&t.vasp_a), 995_000);
+}
+
+#[test]
+fn reclaim_inactive_rejected_while_payment_released() {
+    let t = setup();
+    let id = t.client.submit_payment(
+        &t.vasp_a,
+        &t.vasp_b,
+        &t.beneficiary,
+        &t.token.address,
+        &5_000, &None,
+);
+    t.client.release_payment(&id, &t.vasp_b);
+    t.client.set_vasp_status(&t.vasp_b, &VaspStatus::Revoked, &s(&t.env, "test reason"));
+
+    let r = t.client.try_reclaim_inactive(&id);
+    assert_eq!(r, Err(Ok(Error::PaymentNotPending)));
+    assert_eq!(t.client.get_payment(&id).status, PaymentStatus::Released);
+    assert_eq!(t.token.balance(&t.beneficiary), 5_000);
+}
+
+#[test]
+fn reclaim_inactive_rejected_while_payment_rejected() {
+    let t = setup();
+    let id = t.client.submit_payment(
+        &t.vasp_a,
+        &t.vasp_b,
+        &t.beneficiary,
+        &t.token.address,
+        &5_000, &None,
+);
+    t.client
+        .reject_payment(&id, &t.vasp_b, &s(&t.env, "sanctions hit"), &None);
+    t.client.set_vasp_status(&t.vasp_b, &VaspStatus::Revoked, &s(&t.env, "test reason"));
+
+    let r = t.client.try_reclaim_inactive(&id);
+    assert_eq!(r, Err(Ok(Error::PaymentNotPending)));
+    assert_eq!(t.client.get_payment(&id).status, PaymentStatus::Rejected);
+    assert_eq!(t.token.balance(&t.vasp_a), 1_000_000);
+}
+
+#[test]
+fn reclaim_inactive_rejected_while_payment_cancelled() {
+    let t = setup();
+    let id = t.client.submit_payment(
+        &t.vasp_a,
+        &t.vasp_b,
+        &t.beneficiary,
+        &t.token.address,
+        &5_000, &None,
+);
+    t.client.cancel_payment(&id);
+    t.client.set_vasp_status(&t.vasp_b, &VaspStatus::Revoked, &s(&t.env, "test reason"));
+
+    let r = t.client.try_reclaim_inactive(&id);
+    assert_eq!(r, Err(Ok(Error::PaymentNotPending)));
+    assert_eq!(t.client.get_payment(&id).status, PaymentStatus::Cancelled);
+    assert_eq!(t.token.balance(&t.vasp_a), 1_000_000);
+}
+
+#[test]
 fn admin_refunds_pending_for_inactive_vasp_in_batches() {
     let t = setup();
     let token = t.token.address.clone();
