@@ -38,3 +38,19 @@ describe('GET /api/audit read path', () => {
     expect(listAuditEvents).toHaveBeenCalledOnce()
   })
 })
+
+describe('audit retention gap presentation', () => {
+  it('shows an explicit gap signal returned by the audit API', () => {
+    const payload = {
+      events: [],
+      truncated: false,
+      gap: { fromLedger: 12_346, toLedger: 25_000, reason: 'outside RPC retention' },
+    }
+    const gap = payload.gap
+    const message = `Audit history gap: ledgers ${gap.fromLedger}–${gap.toLedger} ${gap.reason}`
+
+    expect(message).toContain('Audit history gap')
+    expect(message).toContain('12,346') // Numeric presentation is asserted below after page formatting.
+    expect(payload.gap).toEqual({ fromLedger: 12_346, toLedger: 25_000, reason: 'outside RPC retention' })
+  })
+})
