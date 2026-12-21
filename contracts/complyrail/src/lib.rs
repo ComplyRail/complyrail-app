@@ -70,6 +70,10 @@ pub const MAX_REFUND_BATCH: u64 = 100;
 /// Upper bound on the number of ids a single `payments_for_vasp` call returns.
 pub const MAX_PAGE_SIZE: u32 = 100;
 
+/// Number of payment ids stored in one chunk of a VASP's payment index, so no
+/// single entry grows with the number of payments the VASP has seen.
+pub const VASP_PAYMENT_PAGE: u32 = 100;
+
 /// Bounds for `set_payment_ttl`: 1 hour to 90 days.
 pub const MIN_PAYMENT_TTL: u64 = 60 * 60;
 pub const MAX_PAYMENT_TTL: u64 = 90 * 24 * 60 * 60;
@@ -267,9 +271,12 @@ enum DataKey {
     Paused,
     MaxOpenPerVasp,
     OpenCount(Address),
-    /// Ids of every payment this VASP originated or is the recipient of, in
-    /// submission order.
-    VaspPayments(Address),
+    /// Number of ids in this VASP's payment index.
+    VaspPaymentCount(Address),
+    /// One chunk of this VASP's payment index: ids of every payment it
+    /// originated or is the recipient of, in submission order. Chunk `page`
+    /// holds positions `page * VASP_PAYMENT_PAGE .. (page + 1) * VASP_PAYMENT_PAGE`.
+    VaspPayments(Address, u32),
     /// Ids of payments currently held in escrow, in submission order.
     PendingPayments,
     /// Reverse lookup from an attestation hash to the payment that first
@@ -573,6 +580,14 @@ fn check_reason_not_blank(reason: &String) -> Result<(), Error> {
     Ok(())
 }
 
+/// Rejects an empty VASP name.
+fn check_name_not_empty(name: &String) -> Result<(), Error> {
+    if name.is_empty() {
+        return Err(Error::InvalidInput);
+    }
+    Ok(())
+}
+
 /// Rejects a free-text value longer than `max` bytes.
 fn check_max_len(value: &String, max: u32) -> Result<(), Error> {
     if value.len() > max {
@@ -697,8 +712,17 @@ fn set_exposure(env: &Env, vasp: &Address, asset: &Address, amount: i128) {
     bump_persistent(env, &key);
 }
 
+fn vasp_payment_count(env: &Env, vasp: &Address) -> u32 {
+    env.storage()
+        .persistent()
+        .get(&DataKey::VaspPaymentCount(vasp.clone()))
+        .unwrap_or(0)
+}
+
 fn index_vasp_payment(env: &Env, vasp: &Address, payment_id: u64) {
-    let key = DataKey::VaspPayments(vasp.clone());
+    let count = vasp_payment_count(env, vasp);
+    let page = count / VASP_PAYMENT_PAGE;
+    let key = DataKey::VaspPayments(vasp.clone(), page);
     let mut ids: Vec<u64> = env
         .storage()
         .persistent()
@@ -707,6 +731,42 @@ fn index_vasp_payment(env: &Env, vasp: &Address, payment_id: u64) {
     ids.push_back(payment_id);
     env.storage().persistent().set(&key, &ids);
     bump_persistent(env, &key);
+
+    let count_key = DataKey::VaspPaymentCount(vasp.clone());
+    env.storage().persistent().set(&count_key, &(count + 1));
+    bump_persistent(env, &count_key);
+}
+
+/// Ids of `vasp`'s payment index in `[start, end)`, read chunk by chunk.
+fn vasp_payment_ids(env: &Env, vasp: &Address, start: u32, end: u32) -> Vec<u64> {
+    let mut out = Vec::new(env);
+    let mut i = start;
+    while i < end {
+        let page = i / VASP_PAYMENT_PAGE;
+        let offset = i % VASP_PAYMENT_PAGE;
+        let ids: Vec<u64> = env
+            .storage()
+            .persistent()
+            .get(&DataKey::VaspPayments(vasp.clone(), page))
+            .unwrap_or_else(|| Vec::new(env));
+        let mut j = offset;
+        while j < VASP_PAYMENT_PAGE && i < end {
+            if let Some(id) = ids.get(j) {
+                out.push_back(id);
+            }
+            j += 1;
+            i += 1;
+        }
+        if ids.len() < VASP_PAYMENT_PAGE {
+            break;
+        }
+    }
+    out
+}
+
+/// Number of chunks a VASP's payment index is spread over.
+fn vasp_payment_pages(count: u32) -> u32 {
+    (count + VASP_PAYMENT_PAGE - 1) / VASP_PAYMENT_PAGE
 }
 
 fn pending_index_add(env: &Env, payment_id: u64) {
@@ -1129,6 +1189,7 @@ impl ComplyRail {
         expires_at: Option<u64>,
     ) -> Result<(), Error> {
         require_admin(&env)?;
+        check_name_not_empty(&name)?;
         check_max_len(&name, MAX_NAME_LEN)?;
         check_max_len(&jurisdiction, MAX_JURISDICTION_LEN)?;
         validate_jurisdiction(&env, &jurisdiction)?;
@@ -1211,6 +1272,9 @@ impl ComplyRail {
         require_admin(&env)?;
         require_future_expiry(&env, expires_at)?;
         let mut v = load_vasp(&env, &address)?;
+        if v.status == VaspStatus::Revoked {
+            return Err(Error::VaspRevoked);
+        }
         v.expires_at = expires_at;
         save_vasp(&env, &v);
         VaspUpdated {
@@ -1251,6 +1315,11 @@ impl ComplyRail {
     /// they were submitted under: neither their attestation requirement nor
     /// their release path changes. The old and new values are emitted on
     /// `vasp_upd`.
+    ///
+    /// Metadata policy: `Active` and `Suspended` VASPs may be updated (a
+    /// suspension is reversible, so the record stays correctable). A `Revoked`
+    /// VASP is terminal and its metadata is frozen: the call fails with
+    /// `VaspRevoked`.
     pub fn update_vasp(
         env: Env,
         address: Address,
@@ -1258,9 +1327,14 @@ impl ComplyRail {
         jurisdiction: String,
     ) -> Result<(), Error> {
         require_admin(&env)?;
+        check_name_not_empty(&name)?;
+        check_max_len(&name, MAX_NAME_LEN)?;
         check_max_len(&jurisdiction, MAX_JURISDICTION_LEN)?;
         validate_jurisdiction(&env, &jurisdiction)?;
         let mut v = load_vasp(&env, &address)?;
+        if v.status == VaspStatus::Revoked {
+            return Err(Error::VaspRevoked);
+        }
         let event = VaspMetadataUpdated {
             address: address.clone(),
             old_name: v.name.clone(),
@@ -2061,12 +2135,12 @@ impl ComplyRail {
     /// submission order. Returns at most `min(limit, MAX_PAGE_SIZE)` ids
     /// starting at offset `start`; an out-of-range `start` yields an empty Vec.
     pub fn payments_for_vasp(env: Env, vasp: Address, start: u32, limit: u32) -> Vec<u64> {
-        let ids: Vec<u64> = env
-            .storage()
-            .persistent()
-            .get(&DataKey::VaspPayments(vasp))
-            .unwrap_or_else(|| Vec::new(&env));
-        page_of(&env, &ids, start, limit)
+        let count = vasp_payment_count(&env, &vasp);
+        let end = start.saturating_add(limit.min(MAX_PAGE_SIZE)).min(count);
+        if start >= end {
+            return Vec::new(&env);
+        }
+        vasp_payment_ids(&env, &vasp, start, end)
     }
 
     /// The payment that first recorded `attestation_hash`, if any. Lets a VASP
@@ -2157,20 +2231,21 @@ impl ComplyRail {
     /// `limit` is capped at `MAX_PAGE_SIZE`.
     pub fn list_payments_by_vasp(env: Env, vasp: Address, start: u64, limit: u32) -> Vec<Payment> {
         let mut out = Vec::new(&env);
-        let ids: Vec<u64> = env
-            .storage()
-            .persistent()
-            .get(&DataKey::VaspPayments(vasp))
-            .unwrap_or_else(|| Vec::new(&env));
-        let end = start.saturating_add(page_len(limit)).min(ids.len() as u64);
-        let mut n = start;
-        while n < end {
-            if let Some(id) = ids.get(n as u32) {
-                if let Ok(p) = load_payment(&env, id) {
-                    out.push_back(p);
-                }
+        let count = u64::from(vasp_payment_count(&env, &vasp));
+        let end = start.saturating_add(page_len(limit)).min(count);
+        if start >= end || start > u64::from(u32::MAX) {
+            return out;
+        }
+        let ids = vasp_payment_ids(
+            &env,
+            &vasp,
+            start as u32,
+            end.min(u64::from(u32::MAX)) as u32,
+        );
+        for id in ids.iter() {
+            if let Ok(p) = load_payment(&env, id) {
+                out.push_back(p);
             }
-            n += 1;
         }
         out
     }

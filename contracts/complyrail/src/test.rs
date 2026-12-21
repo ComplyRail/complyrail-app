@@ -214,6 +214,34 @@ fn register_vasp_enforces_length_limits() {
 }
 
 #[test]
+fn register_vasp_rejects_empty_name() {
+    let t = setup();
+    let who = Address::generate(&t.env);
+    let r = t.client.try_register_vasp(
+        &who,
+        &s(&t.env, ""),
+        &s(&t.env, "US"),
+        &key(&t.env, 3),
+        &None,
+    );
+    assert_eq!(r, Err(Ok(Error::InvalidInput)));
+    assert!(!t.client.is_vasp_active(&who));
+}
+
+#[test]
+fn update_vasp_rejects_empty_name() {
+    let t = setup();
+    let before = t.client.get_vasp(&t.vasp_a);
+    let r = t
+        .client
+        .try_update_vasp(&t.vasp_a, &s(&t.env, ""), &s(&t.env, "GB"));
+    assert_eq!(r, Err(Ok(Error::InvalidInput)));
+    let after = t.client.get_vasp(&t.vasp_a);
+    assert_eq!(after.name, before.name);
+    assert_eq!(after.jurisdiction, before.jurisdiction);
+}
+
+#[test]
 fn set_threshold_rejects_long_jurisdiction() {
     let t = setup();
     let r = t.client.try_set_threshold(
@@ -601,6 +629,18 @@ fn set_expiry_none_still_clears_expiry() {
     t.client.set_vasp_expiry(&t.vasp_a, &Some(5_000));
     t.client.set_vasp_expiry(&t.vasp_a, &None);
     assert_eq!(t.client.get_vasp(&t.vasp_a).expires_at, None);
+}
+
+#[test]
+fn set_expiry_on_revoked_vasp_is_rejected() {
+    let t = setup();
+    t.client
+        .set_vasp_status(&t.vasp_b, &VaspStatus::Revoked, &s(&t.env, "test reason"));
+    assert_eq!(
+        t.client.try_set_vasp_expiry(&t.vasp_b, &Some(5_000)),
+        Err(Ok(Error::VaspRevoked))
+    );
+    assert_eq!(t.client.get_vasp(&t.vasp_b).expires_at, None);
 }
 
 #[test]
@@ -2473,6 +2513,40 @@ fn jurisdiction_change_applies_to_new_payments_only() {
     let fresh = t.client.get_payment(&fresh);
     assert!(!fresh.requires_attestation);
     assert_eq!(fresh.status, PaymentStatus::Released);
+}
+
+#[test]
+fn update_vasp_allowed_while_suspended() {
+    let t = setup();
+    t.client
+        .set_vasp_status(&t.vasp_a, &VaspStatus::Suspended, &s(&t.env, "test reason"));
+    let new_name = s(&t.env, "Acme Exchange Ltd");
+    let new_jurisdiction = s(&t.env, "GB");
+    t.client
+        .update_vasp(&t.vasp_a, &new_name, &new_jurisdiction);
+    let after = t.client.get_vasp(&t.vasp_a);
+    assert_eq!(after.name, new_name);
+    assert_eq!(after.jurisdiction, new_jurisdiction);
+    assert_eq!(after.status, VaspStatus::Suspended);
+}
+
+#[test]
+fn update_vasp_rejected_when_revoked() {
+    let t = setup();
+    t.client
+        .set_vasp_status(&t.vasp_a, &VaspStatus::Revoked, &s(&t.env, "test reason"));
+    let before = t.client.get_vasp(&t.vasp_a);
+    let r = t.client.try_update_vasp(
+        &t.vasp_a,
+        &s(&t.env, "Acme Exchange Ltd"),
+        &s(&t.env, "GB"),
+    );
+    assert_eq!(r, Err(Ok(Error::VaspRevoked)));
+    // the failed attempt left the metadata untouched
+    let after = t.client.get_vasp(&t.vasp_a);
+    assert_eq!(after.name, before.name);
+    assert_eq!(after.jurisdiction, before.jurisdiction);
+    assert_eq!(after.status, VaspStatus::Revoked);
 }
 
 #[test]
