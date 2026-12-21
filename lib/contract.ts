@@ -326,9 +326,19 @@ export async function getAdmin(): Promise<string> {
   return read(c => c.admin())
 }
 
+/** On-chain pause flag (`is_paused`). */
+export async function getPaused(): Promise<boolean> {
+  return read(c => c.is_paused())
+}
+
 /** On-chain check: registered, `Active` and not expired (contract `is_vasp_active`). */
 export async function isVaspActive(address: string): Promise<boolean> {
   return read(c => c.is_vasp_active({ address }))
+}
+
+/** On-chain asset allowlist check (`is_asset_allowed`). */
+export async function isAssetAllowed(asset: string): Promise<boolean> {
+  return read(c => c.is_asset_allowed({ asset }))
 }
 
 export async function getThresholdAdmin(): Promise<string> {
@@ -647,8 +657,18 @@ export function cancelAdminProposal(signer: Signer) {
   return write(signer, c => c.cancel_admin_proposal())
 }
 
+/** Emergency pause: blocks new payments and releases; reject and reclaim stay open. */
+export function setPaused(signer: Signer, paused: boolean) {
+  return write(signer, c => c.set_paused({ paused }))
+}
+
 export function setThreshold(signer: Signer, asset: string, jurisdiction: string, amount: bigint) {
   return write(signer, c => c.set_threshold({ asset, jurisdiction, amount }))
+}
+
+/** Admin adds or removes an asset from the escrow allowlist. */
+export function setAssetAllowed(signer: Signer, asset: string, allowed: boolean) {
+  return write(signer, c => c.set_asset_allowed({ asset, allowed }))
 }
 
 /** Optional 32-byte external reference as hex, or undefined when blank. Throws on malformed hex. */
@@ -705,6 +725,59 @@ export function rejectPayment(signer: Signer, paymentId: string, reason: string,
 
 export function reclaimExpired(signer: Signer, paymentId: string) {
   return write(signer, c => c.reclaim_expired({ payment_id: BigInt(paymentId) }))
+}
+
+/** Reclaim a held payment immediately, before expiry, when the receiving VASP is inactive. */
+export function reclaimInactive(signer: Signer, paymentId: string) {
+  return write(signer, c => c.reclaim_inactive({ payment_id: BigInt(paymentId) }))
+}
+
+/** Must match the contract's `MAX_REFUND_BATCH`. */
+export const REFUND_BATCH_SIZE = 100
+
+/**
+ * One `refund_pending_for_vasp` call: scans ids `[startId, startId + limit)`
+ * and returns the next id to resume from (`payment_count` when finished).
+ */
+export async function refundPendingForVasp(
+  signer: Signer,
+  vasp: string,
+  startId: number,
+  limit = REFUND_BATCH_SIZE,
+): Promise<number> {
+  const next = await write<bigint | number | string>(signer, c =>
+    c.refund_pending_for_vasp({ vasp, start_id: BigInt(startId), limit: BigInt(limit) }),
+  )
+  return Number(next)
+}
+
+export interface RefundProgress {
+  /** Ids scanned so far. */
+  scanned: number
+  /** Total payments on the contract, i.e. the id the scan stops at. */
+  total: number
+}
+
+/**
+ * Refund every pending payment addressed to an inactive VASP, one batch of at
+ * most `REFUND_BATCH_SIZE` ids at a time, until the returned cursor reaches
+ * `payment_count`. `onProgress` is called after each batch.
+ */
+export async function refundPendingForVaspAll(
+  signer: Signer,
+  vasp: string,
+  onProgress?: (progress: RefundProgress) => void,
+): Promise<RefundProgress> {
+  const total = Number(await read(c => c.payment_count()))
+  let cursor = 0
+  while (cursor < total) {
+    const next = await refundPendingForVasp(signer, vasp, cursor, REFUND_BATCH_SIZE)
+    // A contract that stops advancing would loop forever; treat it as done.
+    if (next <= cursor) break
+    cursor = next
+    onProgress?.({ scanned: cursor, total })
+  }
+  return { scanned: cursor, total }
 }
 
 /**
