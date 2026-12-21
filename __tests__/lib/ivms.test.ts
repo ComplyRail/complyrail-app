@@ -48,6 +48,12 @@ describe('verifyIvmsPayload', () => {
     expect((await verifyIvmsPayload(compact, hash)).status).toBe('match')
   })
 
+  it('accepts pretty-printed decrypted JSON when its canonical hash matches', async () => {
+    const prettyPrintedPayload = JSON.stringify(payload, null, 4)
+    const canonicalHash = await sha256Hex(canonicalJson(payload))
+    expect((await verifyIvmsPayload(prettyPrintedPayload, canonicalHash)).status).toBe('match')
+  })
+
   it('reports a mismatch when any field differs', async () => {
     const hash = await onChainHashFor(payload)
     const tampered = { ...payload, transfer: { ...payload.transfer, amount: '1000' } }
