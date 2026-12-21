@@ -33,6 +33,13 @@ if (typeof window !== "undefined") {
 
 
 
+export const networks = {
+  testnet: {
+    networkPassphrase: "Test SDF Network ; September 2015",
+    contractId: "CA5T254NPONJHMOA6UWKRPKW2UI3IUOQ6TWUQGP2NFPLAZWOSCVYXS5Q",
+  },
+} as const;
+
 export const Errors = {
   /**
    * Retired (code 1 is reserved and must never be reused). Setup moved to
