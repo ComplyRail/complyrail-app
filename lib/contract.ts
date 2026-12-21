@@ -217,6 +217,7 @@ type Unwrapped<T> = T extends { unwrap: () => infer U } ? U : T
  * wallet provider calls `clearClientCache()` on disconnect.
  */
 const clients = new Map<string, ComplyRailClient>()
+const ledgerRpcServer = new rpc.Server(config.rpcUrl)
 
 /** Drop every cached client so the next call builds one with the current signer. */
 export function clearClientCache(): void {
@@ -375,8 +376,13 @@ export async function listVasps(): Promise<VaspEntry[]> {
 export async function getVasp(address: string): Promise<VaspEntry | null> {
   try {
     return mapVasp(await read(c => c.get_vasp({ address })))
-  } catch {
-    return null
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    const contractError = error && typeof error === 'object' && 'code' in error
+      ? String((error as { code: unknown }).code)
+      : ''
+    if (/VaspNotFound/i.test(message) || contractError === '4') return null
+    throw error
   }
 }
 
@@ -864,9 +870,8 @@ export async function refundPendingForVaspAll(
  * expiry checks instead of the browser clock, which may be wrong.
  */
 export async function getLedgerTime(): Promise<number> {
-  const server = new rpc.Server(config.rpcUrl)
-  const latest = (await server.getLatestLedger()).sequence
-  const res = await server.getLedgers({ startLedger: latest, pagination: { limit: 1 } })
+  const latest = (await ledgerRpcServer.getLatestLedger()).sequence
+  const res = await ledgerRpcServer.getLedgers({ startLedger: latest, pagination: { limit: 1 } })
   return res.latestLedgerCloseTime
 }
 
