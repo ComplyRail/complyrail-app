@@ -2684,6 +2684,54 @@ fn refund_batch_limits_enforced() {
     assert_eq!(active, Err(Ok(Error::ReceiverStillActive)));
 }
 
+#[test]
+fn refund_pending_for_vasp_zero_limit_returns_start_id() {
+    let t = setup();
+    let token = t.token.address.clone();
+    t.client
+        .submit_payment(&t.vasp_a, &t.vasp_b, &t.beneficiary, &token, &5_000, &None);
+    t.client.set_vasp_status(&t.vasp_b, &VaspStatus::Revoked, &s(&t.env, "test reason"));
+
+    let next = t.client.refund_pending_for_vasp(&t.vasp_b, &0, &0);
+    assert_eq!(next, 0);
+    assert_eq!(t.client.get_payment(&0).status, PaymentStatus::Pending);
+}
+
+#[test]
+fn refund_pending_for_vasp_start_past_end_returns_payment_count() {
+    let t = setup();
+    let token = t.token.address.clone();
+    t.client
+        .submit_payment(&t.vasp_a, &t.vasp_b, &t.beneficiary, &token, &5_000, &None);
+    t.client.set_vasp_status(&t.vasp_b, &VaspStatus::Revoked, &s(&t.env, "test reason"));
+
+    let next = t.client.refund_pending_for_vasp(&t.vasp_b, &5, &2);
+    assert_eq!(next, 1);
+    assert_eq!(t.client.get_payment(&0).status, PaymentStatus::Pending);
+}
+
+#[test]
+fn refund_pending_for_vasp_skips_released_payments_in_batch() {
+    let t = setup();
+    let token = t.token.address.clone();
+    // id 0 settles immediately (below threshold), ids 1 and 2 stay pending.
+    let released = t
+        .client
+        .submit_payment(&t.vasp_a, &t.vasp_b, &t.beneficiary, &token, &100, &None);
+    for _ in 0..2 {
+        t.client
+            .submit_payment(&t.vasp_a, &t.vasp_b, &t.beneficiary, &token, &5_000, &None);
+    }
+    t.client.set_vasp_status(&t.vasp_b, &VaspStatus::Revoked, &s(&t.env, "test reason"));
+
+    let next = t.client.refund_pending_for_vasp(&t.vasp_b, &0, &3);
+    assert_eq!(next, 3);
+    assert_eq!(t.client.get_payment(&released).status, PaymentStatus::Released);
+    assert_eq!(t.client.get_payment(&1).status, PaymentStatus::Rejected);
+    assert_eq!(t.client.get_payment(&2).status, PaymentStatus::Rejected);
+    assert_eq!(t.token.balance(&t.beneficiary), 100);
+}
+
 // ----- per-VASP escrow exposure cap (issue #34) ---------------------------
 
 #[test]
@@ -3130,6 +3178,35 @@ fn duplicate_attestation_hash_keeps_first_owner() {
         t.client.get_payment(&second).attestation_hash,
         Some(key(&t.env, 5))
     );
+}
+
+#[test]
+fn find_payment_by_attestation_after_amend() {
+    let t = setup();
+    let id = submit_held(&t);
+
+    t.client
+        .submit_attestation(&id, &key(&t.env, 7), &s(&t.env, "IVMS101.2023"));
+    assert_eq!(
+        t.client.find_payment_by_attestation(&key(&t.env, 7)),
+        Some(id)
+    );
+
+    t.env.ledger().set_timestamp(1_500);
+    t.client
+        .amend_attestation(&id, &key(&t.env, 9), &s(&t.env, "IVMS101.2025"));
+
+    // The superseded hash keeps pointing at the payment that first recorded it.
+    assert_eq!(
+        t.client.find_payment_by_attestation(&key(&t.env, 7)),
+        Some(id)
+    );
+    // The amended hash resolves to the same payment.
+    assert_eq!(
+        t.client.find_payment_by_attestation(&key(&t.env, 9)),
+        Some(id)
+    );
+    assert_eq!(t.client.find_payment_by_attestation(&key(&t.env, 8)), None);
 }
 
 // ----- cancel --------------------------------------------------------------
@@ -3801,6 +3878,47 @@ fn pause_keeps_reject_and_reclaim_available() {
 }
 
 #[test]
+fn pause_keeps_reclaim_inactive_and_cancel_available() {
+    let t = setup();
+    let to_reclaim_inactive = t.client.submit_payment(
+        &t.vasp_a,
+        &t.vasp_b,
+        &t.beneficiary,
+        &t.token.address,
+        &5_000,
+        &None,
+    );
+    let to_cancel = t.client.submit_payment(
+        &t.vasp_a,
+        &t.vasp_b,
+        &t.beneficiary,
+        &t.token.address,
+        &5_000,
+        &None,
+    );
+
+    t.client.set_paused(&true);
+    assert!(t.client.is_paused());
+
+    // The receiver goes inactive while the contract is paused.
+    t.client
+        .set_vasp_status(&t.vasp_b, &VaspStatus::Suspended, &s(&t.env, "test reason"));
+
+    t.client.reclaim_inactive(&to_reclaim_inactive);
+    assert_eq!(
+        t.client.get_payment(&to_reclaim_inactive).status,
+        PaymentStatus::Reclaimed
+    );
+
+    t.client.cancel_payment(&to_cancel);
+    assert_eq!(
+        t.client.get_payment(&to_cancel).status,
+        PaymentStatus::Cancelled
+    );
+    assert_eq!(t.token.balance(&t.vasp_a), 1_000_000);
+}
+
+#[test]
 fn unpause_restores_submit_and_release() {
     let t = setup();
     let held = t.client.submit_payment(
@@ -4106,6 +4224,53 @@ fn untouched_default_payment_stays_live_until_expiry() {
     }
     t.client.reclaim_expired(&id);
     assert_eq!(t.client.get_payment(&id).status, PaymentStatus::Reclaimed);
+}
+
+// ----- storage TTL: thresholds must survive the storage horizon ------------
+
+/// Remaining live ledgers of a stored threshold rule.
+fn threshold_ttl(env: &Env, contract: &Address, asset: &Address, jurisdiction: &String) -> u32 {
+    env.as_contract(contract, || {
+        env.storage()
+            .persistent()
+            .get_ttl(&DataKey::Threshold(asset.clone(), jurisdiction.clone()))
+    })
+}
+
+#[test]
+fn threshold_survives_the_storage_horizon() {
+    let t = setup(); // setup() sets US = 3_000
+    let a = t.token.address.clone();
+    let us = s(&t.env, "US");
+    t.client.set_threshold(&a, &us, &4_000);
+    assert_eq!(t.client.get_threshold(&a, &us), 4_000);
+
+    // Let the whole storage horizon pass without a single write.
+    for _ in 0..(BUMP_AMOUNT / 17_280) {
+        advance_one_day(&t.env);
+    }
+
+    // The rule is still live and still answers lookups.
+    assert!(threshold_ttl(&t.env, &t.client.address, &a, &us) > 0);
+    assert_eq!(t.client.get_threshold(&a, &us), 4_000);
+    let rules = t.client.list_thresholds();
+    assert_eq!(rules.len(), 1);
+    assert_eq!(rules.get(0).unwrap(), (a, us, 4_000));
+}
+
+#[test]
+fn wildcard_threshold_survives_the_storage_horizon() {
+    let t = setup();
+    let a = t.token.address.clone();
+    let star = s(&t.env, "*");
+    t.client.set_threshold(&a, &star, &1_000);
+
+    for _ in 0..(BUMP_AMOUNT / 17_280) {
+        advance_one_day(&t.env);
+    }
+
+    assert!(threshold_ttl(&t.env, &t.client.address, &a, &star) > 0);
+    assert_eq!(t.client.get_threshold(&a, &s(&t.env, "SG")), 1_000);
 }
 
 // ----- audit: actor on release / reject events -----------------------------
