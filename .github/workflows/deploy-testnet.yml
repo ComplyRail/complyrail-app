@@ -27,21 +27,36 @@ jobs:
     env:
       ADMIN: ${{ inputs.admin }}
     steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+      - uses: stellar/stellar-cli@v30.0.1
+
+      # Real StrKey checksum validation (not just the G... shape), so a typo'd
+      # address is rejected before the contract is built.
       - name: Validate admin address
         run: |
           if [[ ! "$ADMIN" =~ ^G[A-Z2-7]{55}$ ]]; then
             echo "::error::admin must be a Stellar public key (56 chars, starts with G). Never paste a secret key (S...)."
             exit 1
           fi
+          npm install --legacy-peer-deps
+          node -e '
+            const { StrKey } = require("@stellar/stellar-sdk");
+            if (!StrKey.isValidEd25519PublicKey(process.env.ADMIN)) {
+              console.error("::error::admin failed Stellar StrKey checksum validation.");
+              process.exit(1);
+            }
+          '
 
-      - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.99.1
         with:
           targets: wasm32v1-none
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: contracts/complyrail
-      - uses: stellar/stellar-cli@v30.0.1
 
       - name: Build
         working-directory: contracts/complyrail
@@ -65,6 +80,36 @@ jobs:
           ONCHAIN_ADMIN="$(stellar contract invoke --id "$CONTRACT_ID" --source deployer --network testnet --send=no -- admin | tr -d '"')"
           test "$ONCHAIN_ADMIN" = "$ADMIN"
           echo "admin() returned $ONCHAIN_ADMIN"
+
+      - name: Verify deployed WASM hash
+        env:
+          CONTRACT_ID: ${{ steps.deploy.outputs.contract_id }}
+        run: |
+          LOCAL_HASH="$(sha256sum contracts/complyrail/target/wasm32v1-none/release/complyrail.wasm | cut -d' ' -f1)"
+          ONCHAIN_HASH="$(stellar contract info --id "$CONTRACT_ID" --network testnet 2>/dev/null \
+            | grep -Eo 'wasm_hash[^0-9a-fA-F]*[0-9a-fA-F]{64}' | grep -Eo '[0-9a-fA-F]{64}' | head -n1 || true)"
+          if [ -z "$ONCHAIN_HASH" ]; then
+            ONCHAIN_HASH="$(stellar contract info --id "$CONTRACT_ID" --network testnet 2>/dev/null \
+              | grep -Eo '[0-9a-fA-F]{64}' | head -n1 || true)"
+          fi
+          {
+            echo "## Deployed WASM hash verification"
+            echo ""
+            echo "| | |"
+            echo "|---|---|"
+            echo "| Local sha256 | \`$LOCAL_HASH\` |"
+            echo "| On-network hash | \`${ONCHAIN_HASH:-<not found>}\` |"
+            echo ""
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ -z "$ONCHAIN_HASH" ]; then
+            echo "::error::could not fetch deployed WASM hash for $CONTRACT_ID"
+            exit 1
+          fi
+          if [ "$LOCAL_HASH" != "$ONCHAIN_HASH" ]; then
+            echo "::error::WASM hash mismatch: local $LOCAL_HASH != on-network $ONCHAIN_HASH"
+            exit 1
+          fi
+          echo "WASM hash matches: $LOCAL_HASH"
 
       - name: Record deployment
         env:

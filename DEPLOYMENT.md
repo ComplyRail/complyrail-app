@@ -75,7 +75,25 @@ After changing the policy, verify in a browser that the wallet connects and that
 - registers two demo VASPs and sets XLM thresholds
 - submits four payments: one instant settlement, one attested and released, one rejected and refunded, one left pending
 
-It signs as the admin, so it needs a repository secret named `TESTNET_ADMIN_SECRET` that holds the admin's **testnet** secret key (Settings → Secrets and variables → Actions). Never use a mainnet key.
+It signs as the admin, so it needs an environment secret named `TESTNET_ADMIN_SECRET` that holds the admin's **testnet** secret key. Never use a mainnet key.
+
+The workflow is restricted to the `main` branch and runs in the `testnet-seed` GitHub environment, which requires reviewer approval before the secret is exposed.
+
+One-time setup (Settings → Environments → New environment → `testnet-seed`):
+
+1. add required reviewers (at least one maintainer)
+2. add an environment secret `TESTNET_ADMIN_SECRET` with the admin's testnet secret key (`S…`)
+3. optionally restrict deployment branches to `main`
+
+### Rotating `TESTNET_ADMIN_SECRET`
+
+Rotate the key if it is ever exposed, or when the admin key changes:
+
+1. generate a new keypair with the Stellar CLI: `stellar keys generate admin-rotated --network testnet`
+2. fund the new account with Friendbot, then set it as the contract admin (`set_admin`, or redeploy with the new address as constructor admin)
+3. update the `TESTNET_ADMIN_SECRET` environment secret in the `testnet-seed` environment to the new secret key
+4. run **Actions → Seed testnet demo data** from `main` and approve the run; it fails fast if the secret does not match the contract admin
+5. delete the old key from any local `.env.local` files and revoke it wherever it was stored
 
 The seed script is idempotent: it writes a run marker to `contracts/deployments/testnet-seed.json` holding the demo VASP addresses and the steps already completed, and a re-run skips those steps. To reset the demo data, delete `contracts/deployments/testnet-seed.json` (and, for a clean contract, redeploy it) and run the workflow again.
 
