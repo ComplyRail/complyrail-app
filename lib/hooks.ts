@@ -195,7 +195,7 @@ export function useVasp(address: string) {
     null,
     `vasp:${address}`,
   )
-  return { vasp: q.data, loading: q.loading, error: q.error }
+  return { vasp: q.data, loading: q.loading, error: q.error, reload: q.reload }
 }
 
 const EMPTY_PAGE: PaymentPage = { payments: [], nextCursor: 0, total: 0 }
@@ -268,6 +268,18 @@ export function useThreshold(asset: string, jurisdiction?: string) {
     ready,
   )
   return { threshold: q.data, loading: q.loading, error: q.error }
+}
+
+/** Minimum payment amount for one asset; `null` until it is known. */
+export function useMinAmount(asset: string) {
+  const ready = !!asset
+  const q = useContractQuery<bigint | null>(
+    () => (ready ? api.getMinAmount(asset) : Promise.resolve(null)),
+    null,
+    `min-amount:${asset}`,
+    ready,
+  )
+  return { minAmount: q.data, loading: q.loading, error: q.error }
 }
 
 export function useAuditEvents() {

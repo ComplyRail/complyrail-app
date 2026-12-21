@@ -556,6 +556,14 @@ export async function getThreshold(asset: string, jurisdiction: string): Promise
   return BigInt(await read<bigint | number | string>('get_threshold', { asset, jurisdiction }))
 }
 
+/**
+ * Minimum payment amount for `asset`, in the asset's smallest unit. `submit_payment`
+ * rejects anything below it, so the form reads the same value before signing.
+ */
+export async function getMinAmount(asset: string): Promise<bigint> {
+  return BigInt(await read(c => c.get_min_amount({ asset })))
+}
+
 /** Contract events from the RPC's retention window (about 7 days on testnet). */
 export async function listAuditEvents(): Promise<AuditEventsResult> {
   assertConfigured()
@@ -634,6 +642,19 @@ export function registerVasp(
       expires_at: v.expiresAt === undefined ? undefined : BigInt(v.expiresAt),
     }),
   )
+}
+
+/** Replace a VASP's IVMS101 encryption key (admin only). Validates the 32-byte hex key. */
+export function rotateVaspKey(signer: Signer, address: string, newKeyHex: string) {
+  return write(signer, 'rotate_vasp_key', {
+    address,
+    new_key: Buffer.from(parseVaspKey(newKeyHex)),
+  })
+}
+
+/** Rename a VASP and/or change its jurisdiction (admin only). */
+export function updateVasp(signer: Signer, address: string, name: string, jurisdiction: string) {
+  return write(signer, 'update_vasp', { address, name, jurisdiction })
 }
 
 export function setVaspStatus(signer: Signer, address: string, status: VaspStatus, reason: string) {

@@ -11,8 +11,17 @@ const { mocks } = vi.hoisted(() => ({
 }))
 
 vi.mock('@/lib/hooks', () => ({
-  useVasp: () => mocks.state,
+  useVasp: () => ({ ...mocks.state, reload: () => {} }),
   useLedgerClock: () => ({ now: 1_000_000, source: 'ledger', loading: false }),
+  useRole: () => ({ role: 'viewer', loading: false }),
+}))
+vi.mock('@/components/WalletProvider', () => ({
+  useWallet: () => ({ address: null, signer: null }),
+}))
+vi.mock('@/components/Notice', () => ({
+  useTx: () => ({ run: vi.fn(), pending: false, error: null, done: null, txHash: null, signedIn: false }),
+  TxStatus: () => null,
+  ExplorerLink: ({ children }: { children?: React.ReactNode }) => <>{children}</>,
 }))
 vi.mock('@/lib/config', () => ({
   explorerBase: 'https://stellar.expert/explorer/testnet',
