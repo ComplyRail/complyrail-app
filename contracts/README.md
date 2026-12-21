@@ -50,7 +50,7 @@ originator VASP                     contract                      beneficiary VA
 | `reclaim_expired(id)` | from_vasp | only after `expires_at` |
 | `reclaim_inactive(id)` | from_vasp | before `expires_at`, only when the receiving VASP is inactive; works for `Pending` and `Queried` payments |
 | `get_payment`, `payment_count` | – | read |
-| `list_payments(start, limit)` | – | ids `start..start+limit`, ascending; `limit` capped at 100 |
+| `list_payments(start, limit)` | – | ids `start..start+limit`, ascending; `limit` capped at 100. Ids whose payment entry has been archived (or is otherwise missing) are skipped silently: the page is shorter and never errors. |
 | `list_payments_by_vasp(vasp, start, limit)` | – | that VASP's payments (as originator or beneficiary), in submission order; same cap (100) |
 
 ### VASP metadata policy
@@ -89,6 +89,14 @@ Soroban archives a persistent entry once its TTL runs out, so an untouched held 
 | Untouched Pending payment survives, from last write | 30 days, whatever `payment_ttl` is | about 37 days | about 90 days |
 
 The old fixed 30-day horizon was enough for the 7-day default, but any `payment_ttl` above 30 days let an untouched payment be archived before the originator could reclaim it. The contract instance (TTL config and VASP list) uses the same horizon so it never expires before the payments it governs. The horizon is still capped by the network's maximum entry TTL.
+
+### Archived and missing payment ids
+
+Payment ids are never reused, so an archived entry leaves a hole in `0..payment_count`. The policy for reads is **skip silently**:
+
+- `list_payments(start, limit)` walks the id range and omits any id whose entry is gone, so a page can hold fewer than `limit` payments (even zero) while later ids still exist. It never errors.
+- `list_payments_by_vasp` does the same for ids in that VASP's index.
+- `get_payment(id)` on an archived or unknown id still fails with `PaymentNotFound`; only the list reads skip.
 
 Events use the same names as the dashboard's audit log: `vasp_reg`, `vasp_upd`, `thr_set`, `exp_cap`, `min_amt`, `open_lim`, `pay_sub`, `att_sub`, `pay_rel`, `pay_rej`, `pay_canc`, `pay_recl`.
 

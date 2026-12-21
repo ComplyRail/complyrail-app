@@ -11,6 +11,28 @@ use soroban_sdk::{
     Address, BytesN, Env, Event, IntoVal, String, TryFromVal, Val,
 };
 
+/// Mutating entry points that legitimately emit no events.
+///
+/// `__constructor` runs at deploy time and only seeds storage; `admin` and
+/// `pending_admin` are read-only views. Everything else that changes state
+/// must publish at least one event.
+const NO_EVENT_ALLOWLIST: &[&str] = &["__constructor", "admin", "pending_admin"];
+
+/// Asserts that `f` (a call to a mutating entry point) emits at least one
+/// event, unless the entry point is explicitly allowlisted.
+fn assert_emits_event(env: &Env, entry_point: &str, f: impl FnOnce()) {
+    let before = env.events().all().events().len();
+    f();
+    let after = env.events().all().events().len();
+    if NO_EVENT_ALLOWLIST.contains(&entry_point) {
+        return;
+    }
+    assert!(
+        after > before,
+        "entry point `{entry_point}` changed state but emitted no event"
+    );
+}
+
 struct Setup<'a> {
     env: Env,
     client: ComplyRailClient<'a>,
@@ -4863,6 +4885,29 @@ fn list_payments_by_vasp_paginates_its_own_index() {
     let tail = t.client.list_payments_by_vasp(&t.vasp_b, &4, &2);
     assert_eq!(tail.len(), 1);
     assert_eq!(tail.get(0).unwrap().id, 4);
+}
+
+/// An archived payment entry (its persistent TTL ran out) is skipped by
+/// `list_payments`: the page keeps the remaining ids and never errors.
+#[test]
+fn list_payments_skips_archived_payment_ids() {
+    let t = setup();
+    submit_many(&t, 3); // ids 0, 1, 2
+    t.env.as_contract(&t.client.address, || {
+        t.env.storage().persistent().remove(&DataKey::Payment(1));
+    });
+    assert_eq!(
+        t.client.try_get_payment(&1),
+        Err(Ok(Error::PaymentNotFound))
+    );
+    let page = t.client.list_payments(&0, &10);
+    assert_eq!(page.len(), 2);
+    assert_eq!(page.get(0).unwrap().id, 0);
+    assert_eq!(page.get(1).unwrap().id, 2);
+    // A page that starts on the archived id skips it too.
+    let tail = t.client.list_payments(&1, &10);
+    assert_eq!(tail.len(), 1);
+    assert_eq!(tail.get(0).unwrap().id, 2);
 }
 
 #[test]
