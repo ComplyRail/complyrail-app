@@ -388,6 +388,28 @@ export async function listPayments(limit = 100): Promise<PaymentRecord[]> {
   return raws.map(mapPayment)
 }
 
+/**
+ * Pending payments in submission order (oldest first), one page at a time.
+ * Uses the contract's `list_pending` which returns ids in submission order.
+ */
+export async function listPendingPaymentsPage(start = 0): Promise<{ payments: PaymentRecord[]; nextStart: number; hasMore: boolean }> {
+  const ids = await read(c => c.list_pending({ start, limit: PAYMENT_PAGE_SIZE }))
+  const raws = await mapLimit(ids as bigint[], RPC_CONCURRENCY, payment_id => read(c => c.get_payment({ payment_id })))
+  const payments = raws.map(mapPayment)
+  const nextStart = start + ids.length
+  return { payments, nextStart, hasMore: ids.length === PAYMENT_PAGE_SIZE }
+}
+
+/**
+ * Find a payment by its attestation hash (64 hex chars).
+ * Returns the payment id as a string, or null when not found.
+ */
+export async function findPaymentByAttestation(hashHex: string): Promise<string | null> {
+  const id = await read(c => c.find_payment_by_attestation({ attestation_hash: Buffer.from(hexToBytes(hashHex)) }))
+  if (id === undefined || id === null) return null
+  return (id as bigint).toString()
+}
+
 /** Must match the contract's `MAX_PAGE_SIZE`. */
 export const PAYMENT_PAGE_SIZE = 100
 
@@ -694,6 +716,11 @@ export function setPaused(signer: Signer, paused: boolean) {
 
 export function setThreshold(signer: Signer, asset: string, jurisdiction: string, amount: bigint) {
   return write(signer, c => c.set_threshold({ asset, jurisdiction, amount }))
+}
+
+/** Admin removes the Travel Rule rule for an (asset, jurisdiction) pair. */
+export function removeThreshold(signer: Signer, asset: string, jurisdiction: string) {
+  return write(signer, 'remove_threshold', { asset, jurisdiction })
 }
 
 /** Admin adds or removes an asset from the escrow allowlist. */

@@ -6,7 +6,8 @@ import { TxStatus, useTx } from '@/components/Notice'
 import { useWallet } from '@/components/WalletProvider'
 import { ASSETS, JURISDICTIONS, assetSymbol } from '@/lib/config'
 import { fromUnits, toUnits } from '@/lib/format'
-import { groupThresholds, setThreshold } from '@/lib/contract'
+import { groupThresholds, removeThreshold, setThreshold } from '@/lib/contract'
+import { ConfirmDialog } from '@/components/ConfirmDialog'
 import type { ThresholdRow } from '@/lib/types'
 
 export default function ThresholdsPage() {
@@ -17,6 +18,7 @@ export default function ThresholdsPage() {
   const [showForm, setShowForm] = useState(false)
   const [form, setForm] = useState({ asset: '', jurisdiction: '', amount: '' })
   const [amountError, setAmountError] = useState<string | null>(null)
+  const [pendingRemove, setPendingRemove] = useState<ThresholdRow | null>(null)
   const isAdmin = isThresholdAdmin
   const { configured, other } = groupThresholds(thresholds)
 
@@ -38,6 +40,16 @@ export default function ThresholdsPage() {
       setShowForm(false)
       reload()
     }
+  }
+
+  const handleRemoveConfirm = async () => {
+    if (!pendingRemove) return
+    const { asset, jurisdiction } = pendingRemove
+    setPendingRemove(null)
+    const ok = await tx.run(`Rule removed for ${jurisdiction}`, s =>
+      removeThreshold(s, asset, jurisdiction).then(() => true),
+    )
+    if (ok) reload()
   }
 
   return (
@@ -104,7 +116,7 @@ export default function ThresholdsPage() {
             {configured.length > 0 && (
               <section>
                 <h2 className="text-lg font-semibold mb-3">Configured jurisdictions</h2>
-                <ThresholdTable rows={configured} />
+                <ThresholdTable rows={configured} isAdmin={isAdmin} onRemove={setPendingRemove} />
               </section>
             )}
             {other.length > 0 && (
@@ -113,17 +125,35 @@ export default function ThresholdsPage() {
                 <p className="text-sm text-muted-foreground mb-3">
                   Rules stored on-chain for codes outside the configured list. These are still enforced.
                 </p>
-                <ThresholdTable rows={other} />
+                <ThresholdTable rows={other} isAdmin={isAdmin} onRemove={setPendingRemove} />
               </section>
             )}
           </div>
+        )}
+
+        {pendingRemove && (
+          <ConfirmDialog
+            title="Remove rule"
+            consequences={`This will remove the ${assetSymbol(pendingRemove.asset)} threshold for jurisdiction "${pendingRemove.jurisdiction === '*' ? '* (fallback)' : pendingRemove.jurisdiction}". Payments from that jurisdiction will fall back to the * wildcard rule, or require attestation if no wildcard exists.`}
+            confirmLabel="Remove rule"
+            onCancel={() => setPendingRemove(null)}
+            onConfirm={handleRemoveConfirm}
+          />
         )}
       </div>
     </div>
   )
 }
 
-function ThresholdTable({ rows }: { rows: ThresholdRow[] }) {
+function ThresholdTable({
+  rows,
+  isAdmin,
+  onRemove,
+}: {
+  rows: ThresholdRow[]
+  isAdmin: boolean
+  onRemove: (row: ThresholdRow) => void
+}) {
   return (
     <div className="bg-card border border-border rounded-lg overflow-hidden">
       <table className="w-full">
@@ -132,6 +162,7 @@ function ThresholdTable({ rows }: { rows: ThresholdRow[] }) {
             <th className="px-6 py-3 text-left text-sm font-semibold">Asset</th>
             <th className="px-6 py-3 text-left text-sm font-semibold">Jurisdiction</th>
             <th className="px-6 py-3 text-left text-sm font-semibold">Threshold</th>
+            {isAdmin && <th className="px-6 py-3 text-left text-sm font-semibold">Actions</th>}
           </tr>
         </thead>
         <tbody>
@@ -140,6 +171,16 @@ function ThresholdTable({ rows }: { rows: ThresholdRow[] }) {
               <td className="px-6 py-4 font-medium">{assetSymbol(t.asset)}</td>
               <td className="px-6 py-4">{t.jurisdiction === '*' ? '* (fallback)' : t.jurisdiction}</td>
               <td className="px-6 py-4 font-mono">{fromUnits(t.amount)}</td>
+              {isAdmin && (
+                <td className="px-6 py-4">
+                  <button
+                    onClick={() => onRemove(t)}
+                    className="text-sm text-red-600 hover:underline"
+                  >
+                    Remove rule
+                  </button>
+                </td>
+              )}
             </tr>
           ))}
         </tbody>
