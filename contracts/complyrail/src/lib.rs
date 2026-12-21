@@ -22,7 +22,8 @@
 //!
 //! Every state change emits an event whose topic matches the dashboard's
 //! audit log types (`vasp_reg`, `vasp_upd`, `thr_set`, `exp_cap`, `min_amt`, `open_lim`, `admin_chg`,
-//! `pay_sub`, `att_sub`, `pay_rel`, `pay_rej`, `pay_canc`, `pay_recl`).
+//! `adm_prop`, `adm_acc`, `adm_canc`, `adm_exp`, `pay_sub`, `att_sub`, `pay_rel`, `pay_rej`, `pay_canc`,
+//! `pay_recl`).
 
 use soroban_sdk::{
     contract, contracterror, contractevent, contractimpl, contracttype, panic_with_error, token, Address,
@@ -78,6 +79,10 @@ pub const VASP_PAYMENT_PAGE: u32 = 100;
 pub const MIN_PAYMENT_TTL: u64 = 60 * 60;
 pub const MAX_PAYMENT_TTL: u64 = 90 * 24 * 60 * 60;
 
+/// How long (seconds) a pending admin proposal stays acceptable: 3 days.
+/// After this the proposal lapses and `accept_admin` rejects it.
+pub const ADMIN_PROPOSAL_TTL: u64 = 3 * 24 * 60 * 60;
+
 const DAY_IN_LEDGERS: u32 = 17_280;
 /// Stellar closes a ledger roughly every 5 seconds.
 const LEDGER_SECONDS: u64 = 5;
@@ -119,6 +124,8 @@ pub enum Error {
     ExpiryOverflow = 38,
     /// `accept_admin` or `cancel_admin_proposal` was called with no proposal pending.
     NoPendingAdmin = 37,
+    /// The pending admin proposal's TTL has elapsed; propose again.
+    AdminProposalExpired = 39,
     SameVasp = 13,
     InvalidThreshold = 14,
     /// A revoked VASP is terminal and cannot change status again.
@@ -158,6 +165,9 @@ pub enum Error {
     InvalidLimit = 31,
     /// The payment has used up its allowed query/amend cycles.
     QueryLimitReached = 39,
+    /// The constructor was given the same address for `admin` and
+    /// `threshold_admin`; the two roles must be separate keys.
+    SameAdmin = 40,
 }
 
 /// Default cap on query/amend cycles a single payment may go through.
@@ -254,6 +264,8 @@ enum DataKey {
     Admin,
     /// Admin proposed by `propose_admin`, not yet accepted.
     PendingAdmin,
+    /// Unix timestamp after which the pending admin proposal lapses.
+    PendingAdminExpiresAt,
     ThresholdAdmin,
     PaymentTtl,
     NextPaymentId,
@@ -1054,6 +1066,22 @@ pub struct AdminAccepted {
     pub new_admin: Address,
 }
 
+/// Emitted when the current admin withdraws a pending admin proposal.
+#[contractevent(topics = ["adm_canc"])]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AdminProposalCancelled {
+    pub proposed: Address,
+}
+
+/// Emitted when a pending admin proposal is found to have lapsed, i.e. when
+/// `accept_admin` is called after its TTL has elapsed.
+#[contractevent(topics = ["adm_exp"])]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AdminProposalExpired {
+    pub proposed: Address,
+    pub expired_at: u64,
+}
+
 #[contractevent(topics = ["pay_rej"])]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PaymentRejected {
@@ -1109,6 +1137,9 @@ impl ComplyRail {
         threshold_admin: Address,
         payment_ttl: Option<u64>,
     ) {
+        if admin == threshold_admin {
+            panic_with_error!(&env, Error::SameAdmin);
+        }
         let ttl = payment_ttl.unwrap_or(DEFAULT_PAYMENT_TTL);
         if ttl > MAX_CONSTRUCTOR_TTL {
             panic_with_error!(&env, Error::InvalidTtl);
@@ -1127,13 +1158,26 @@ impl ComplyRail {
         admin(&env)
     }
 
+    /// Address allowed to set Travel Rule thresholds.
+    pub fn threshold_admin(env: Env) -> Result<Address, Error> {
+        env.storage()
+            .instance()
+            .get(&DataKey::ThresholdAdmin)
+            .ok_or(Error::NotInitialized)
+    }
+
     /// Step 1 of a handover: the current admin proposes `new_admin`. Replaces
     /// any earlier proposal and changes nothing until `accept_admin`.
     pub fn propose_admin(env: Env, new_admin: Address) -> Result<(), Error> {
         require_admin(&env)?;
-        env.storage()
-            .instance()
-            .set(&DataKey::PendingAdmin, &new_admin);
+        let expires_at = env
+            .ledger()
+            .timestamp()
+            .checked_add(ADMIN_PROPOSAL_TTL)
+            .ok_or(Error::ExpiryOverflow)?;
+        let s = env.storage().instance();
+        s.set(&DataKey::PendingAdmin, &new_admin);
+        s.set(&DataKey::PendingAdminExpiresAt, &expires_at);
         bump_instance(&env);
         AdminProposed {
             proposed: new_admin,
@@ -1143,7 +1187,9 @@ impl ComplyRail {
     }
 
     /// Step 2: the proposed admin accepts. `caller` must be the proposed
-    /// address and must sign; any other address gets `Unauthorized`.
+    /// address and must sign; any other address gets `Unauthorized`. A
+    /// proposal older than `ADMIN_PROPOSAL_TTL` lapses: it is cleared, an
+    /// `adm_exp` event is emitted and `AdminProposalExpired` is returned.
     pub fn accept_admin(env: Env, caller: Address) -> Result<(), Error> {
         caller.require_auth();
         let pending: Address = env
@@ -1154,10 +1200,28 @@ impl ComplyRail {
         if caller != pending {
             return Err(Error::Unauthorized);
         }
+        let expires_at: u64 = env
+            .storage()
+            .instance()
+            .get(&DataKey::PendingAdminExpiresAt)
+            .unwrap_or(0);
+        if env.ledger().timestamp() >= expires_at {
+            let s = env.storage().instance();
+            s.remove(&DataKey::PendingAdmin);
+            s.remove(&DataKey::PendingAdminExpiresAt);
+            bump_instance(&env);
+            AdminProposalExpired {
+                proposed: pending,
+                expired_at: expires_at,
+            }
+            .publish(&env);
+            return Err(Error::AdminProposalExpired);
+        }
         let previous = admin(&env)?;
         let s = env.storage().instance();
         s.set(&DataKey::Admin, &pending);
         s.remove(&DataKey::PendingAdmin);
+        s.remove(&DataKey::PendingAdminExpiresAt);
         bump_instance(&env);
         AdminAccepted {
             previous,
@@ -1171,17 +1235,27 @@ impl ComplyRail {
     pub fn cancel_admin_proposal(env: Env) -> Result<(), Error> {
         require_admin(&env)?;
         let s = env.storage().instance();
-        if !s.has(&DataKey::PendingAdmin) {
-            return Err(Error::NoPendingAdmin);
-        }
+        let pending = match s.get(&DataKey::PendingAdmin) {
+            Some(p) => p,
+            None => return Err(Error::NoPendingAdmin),
+        };
         s.remove(&DataKey::PendingAdmin);
+        s.remove(&DataKey::PendingAdminExpiresAt);
         bump_instance(&env);
+        AdminProposalCancelled { proposed: pending }.publish(&env);
         Ok(())
     }
 
     /// The proposed admin awaiting `accept_admin`, if any.
     pub fn pending_admin(env: Env) -> Option<Address> {
         env.storage().instance().get(&DataKey::PendingAdmin)
+    }
+
+    /// Unix timestamp after which the pending admin proposal lapses, if any.
+    pub fn pending_admin_expires_at(env: Env) -> Option<u64> {
+        env.storage()
+            .instance()
+            .get(&DataKey::PendingAdminExpiresAt)
     }
 
     // ----- VASP registry ---------------------------------------------------

@@ -27,7 +27,7 @@ originator VASP                     contract                      beneficiary VA
 
 | Function | Auth | Notes |
 |---|---|---|
-| `__constructor(admin, threshold_admin, payment_ttl?)` | – | runs at deploy time, so setup can't be front-run; `threshold_admin` should be a different key from `admin`; TTL defaults to 7 days, max 100 years (larger values are rejected, so `now + ttl` cannot overflow) |
+| `__constructor(admin, threshold_admin, payment_ttl?)` | – | runs at deploy time, so setup can't be front-run; `threshold_admin` must be a different address from `admin` (`SameAdmin` otherwise); TTL defaults to 7 days, max 100 years (larger values are rejected, so `now + ttl` cannot overflow) |
 | `propose_admin(new_admin)` | admin | replaces any earlier proposal; the new admin takes over only after `accept_admin` |
 | `accept_admin(caller)` | proposed admin | `Unauthorized` for any other address; `NoPendingAdmin` if nothing is proposed |
 | `cancel_admin_proposal()` | admin | `NoPendingAdmin` if nothing is proposed |
