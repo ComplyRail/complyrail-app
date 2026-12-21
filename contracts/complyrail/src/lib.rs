@@ -785,31 +785,62 @@ fn vasp_payment_pages(count: u32) -> u32 {
     (count + VASP_PAYMENT_PAGE - 1) / VASP_PAYMENT_PAGE
 }
 
-fn pending_index_add(env: &Env, payment_id: u64) {
-    let key = DataKey::PendingPayments;
-    let mut ids: Vec<u64> = env
-        .storage()
-        .persistent()
-        .get(&key)
-        .unwrap_or_else(|| Vec::new(env));
-    ids.push_back(payment_id);
-    env.storage().persistent().set(&key, &ids);
-    bump_persistent(env, &key);
+fn pending_count(env: &Env) -> u32 {
+    env.storage()
+        .instance()
+        .get(&DataKey::PendingCount)
+        .unwrap_or(0)
 }
 
+fn set_pending_count(env: &Env, n: u32) {
+    env.storage().instance().set(&DataKey::PendingCount, &n);
+}
+
+/// Appends `payment_id` to the pending index and records its position, so a
+/// later removal touches only that payment's slot.
+fn pending_index_add(env: &Env, payment_id: u64) {
+    let pos = pending_count(env);
+    let at = DataKey::PendingAt(pos);
+    env.storage().persistent().set(&at, &payment_id);
+    bump_persistent(env, &at);
+    let pos_key = DataKey::PendingPos(payment_id);
+    env.storage().persistent().set(&pos_key, &pos);
+    bump_persistent(env, &pos_key);
+    set_pending_count(env, pos + 1);
+}
+
+/// Removes `payment_id` from the pending index in O(1): the last entry is
+/// moved into the freed slot, so the remaining ids keep submission order.
 fn pending_index_remove(env: &Env, payment_id: u64) {
-    let key = DataKey::PendingPayments;
-    let Some(ids) = env.storage().persistent().get::<_, Vec<u64>>(&key) else {
+    let pos_key = DataKey::PendingPos(payment_id);
+    let Some(pos) = env.storage().persistent().get::<_, u32>(&pos_key) else {
         return;
     };
-    let mut kept = Vec::new(env);
-    for id in ids.iter() {
-        if id != payment_id {
-            kept.push_back(id);
-        }
+    let count = pending_count(env);
+    if count == 0 || pos >= count {
+        env.storage().persistent().remove(&pos_key);
+        return;
     }
-    env.storage().persistent().set(&key, &kept);
-    bump_persistent(env, &key);
+    let last = count - 1;
+    if pos != last {
+        let last_key = DataKey::PendingAt(last);
+        let moved: u64 = env
+            .storage()
+            .persistent()
+            .get(&last_key)
+            .unwrap_or(payment_id);
+        let at = DataKey::PendingAt(pos);
+        env.storage().persistent().set(&at, &moved);
+        bump_persistent(env, &at);
+        let moved_pos = DataKey::PendingPos(moved);
+        env.storage().persistent().set(&moved_pos, &pos);
+        bump_persistent(env, &moved_pos);
+    }
+    env.storage()
+        .persistent()
+        .remove(&DataKey::PendingAt(last));
+    env.storage().persistent().remove(&pos_key);
+    set_pending_count(env, last);
 }
 
 /// Returns at most `min(limit, MAX_PAGE_SIZE)` entries of `ids` starting at
@@ -1528,6 +1559,7 @@ impl ComplyRail {
             .get(&key)
             .ok_or(Error::ThresholdNotFound)?;
         env.storage().persistent().remove(&key);
+        update_threshold_index(&env, &asset, &jurisdiction, false);
         ThresholdSet {
             asset,
             jurisdiction,
@@ -1738,15 +1770,39 @@ impl ComplyRail {
     /// Every configured rule with a non-zero amount, as
     /// `(asset, jurisdiction, amount)`. A rule set to 0 is dropped from this
     /// list but still answers `get_threshold` with 0.
+    ///
+    /// Index entries whose persistent value is gone (archived or removed) are
+    /// pruned here, so the index never drifts from the stored rules.
     pub fn list_thresholds(env: Env) -> Vec<(Address, String, i128)> {
+        let index = threshold_index(&env);
         let mut out = Vec::new(&env);
-        for k in threshold_index(&env).iter() {
-            let amount: i128 = env
+        let mut kept = Vec::new(&env);
+        let mut pruned = false;
+        for k in index.iter() {
+            let stored: Option<i128> = env
                 .storage()
                 .persistent()
-                .get(&DataKey::Threshold(k.asset.clone(), k.jurisdiction.clone()))
-                .unwrap_or(0);
-            out.push_back((k.asset, k.jurisdiction, amount));
+                .get(&DataKey::Threshold(k.asset.clone(), k.jurisdiction.clone()));
+            match stored {
+                Some(amount) if amount > 0 => {
+                    out.push_back((k.asset.clone(), k.jurisdiction.clone(), amount));
+                    kept.push_back(k.clone());
+                }
+                Some(_) => {
+                    // Explicit 0: still answers `get_threshold`, but not listed.
+                    kept.push_back(k.clone());
+                }
+                None => {
+                    // Persistent value is gone: drop the stale index entry.
+                    pruned = true;
+                }
+            }
+        }
+        if pruned {
+            env.storage()
+                .instance()
+                .set(&DataKey::ThresholdList, &kept);
+            bump_instance(&env);
         }
         out
     }
@@ -1756,6 +1812,9 @@ impl ComplyRail {
     /// Originating VASP sends `amount` of `asset` towards `beneficiary` at
     /// `to_vasp`. Tokens move into escrow. Below-threshold payments settle in
     /// the same call; others stay `Pending`. Returns the payment id.
+    ///
+    /// The threshold that applies is the stricter (lower) of the originator's
+    /// and the beneficiary VASP's jurisdiction thresholds.
     pub fn submit_payment(
         env: Env,
         from_vasp: Address,
@@ -1782,12 +1841,23 @@ impl ComplyRail {
             return Err(Error::SameVasp);
         }
         let origin = require_active_vasp(&env, &from_vasp)?;
-        require_active_vasp(&env, &to_vasp)?;
+        let destination = require_active_vasp(&env, &to_vasp)?;
         if !Self::is_asset_allowed(env.clone(), asset.clone()) {
             return Err(Error::AssetNotAllowed);
         }
 
-        let requires_attestation = amount >= threshold_for(&env, &asset, &origin.jurisdiction);
+        // Stricter-of-the-two rule: a payment needs an attestation when it is
+        // at or above the threshold of *either* the originator's or the
+        // beneficiary VASP's jurisdiction. The lower threshold wins, so a
+        // payment cannot dodge a strict rule by routing through a lax one.
+        let origin_threshold = threshold_for(&env, &asset, &origin.jurisdiction);
+        let beneficiary_threshold = threshold_for(&env, &asset, &destination.jurisdiction);
+        let effective_threshold = if origin_threshold < beneficiary_threshold {
+            origin_threshold
+        } else {
+            beneficiary_threshold
+        };
+        let requires_attestation = amount >= effective_threshold;
         if requires_attestation {
             let cap_key = DataKey::ExposureCap(from_vasp.clone(), asset.clone());
             if let Some(cap) = env.storage().persistent().get::<_, i128>(&cap_key) {
@@ -2269,12 +2339,20 @@ impl ComplyRail {
     /// Payment ids currently held in escrow (awaiting attestation and/or
     /// release), in submission order. Paged like `payments_for_vasp`.
     pub fn list_pending(env: Env, start: u32, limit: u32) -> Vec<u64> {
-        let ids: Vec<u64> = env
-            .storage()
-            .persistent()
-            .get(&DataKey::PendingPayments)
-            .unwrap_or_else(|| Vec::new(&env));
-        page_of(&env, &ids, start, limit)
+        let mut page = Vec::new(&env);
+        let end = start
+            .saturating_add(limit.min(MAX_PAGE_SIZE))
+            .min(pending_count(&env));
+        let mut i = start;
+        while i < end {
+            let key = DataKey::PendingAt(i);
+            if let Some(id) = env.storage().persistent().get::<_, u64>(&key) {
+                bump_persistent(&env, &key);
+                page.push_back(id);
+            }
+            i += 1;
+        }
+        page
     }
 
     /// Held payments that are expired and still open (`Pending` or `Queried`),

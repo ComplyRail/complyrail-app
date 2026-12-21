@@ -944,6 +944,102 @@ fn wildcard_threshold_boundary() {
     }
 }
 
+// ----- beneficiary-jurisdiction rule (#222) --------------------------------
+
+/// Registers a VASP in `jurisdiction` with `mint` tokens and returns its address.
+fn vasp_in(t: &Setup, name: &str, jurisdiction: &str, seed: u8, mint: i128) -> Address {
+    let addr = Address::generate(&t.env);
+    t.client.register_vasp(
+        &addr,
+        &s(&t.env, name),
+        &s(&t.env, jurisdiction),
+        &key(&t.env, seed),
+        &None,
+    );
+    StellarAssetClient::new(&t.env, &t.token.address).mint(&addr, &mint);
+    addr
+}
+
+/// Stricter-of-the-two: the lower of the originator's and the beneficiary's
+/// jurisdiction thresholds decides whether an attestation is required.
+#[test]
+fn stricter_of_two_jurisdictions_governs_attestation() {
+    let t = setup();
+    let token = t.token.address.clone();
+    // US = 3_000 (from setup), SG = 1_000, JP = 5_000, DE has no rule (0).
+    t.client.set_threshold(&token, &s(&t.env, "SG"), &1_000);
+    t.client.set_threshold(&token, &s(&t.env, "JP"), &5_000);
+    let sg = vasp_in(&t, "Lion Remit", "SG", 3, 100_000);
+    let jp = vasp_in(&t, "Sakura Pay", "JP", 4, 100_000);
+    let de = vasp_in(&t, "Rhein Transfer", "DE", 5, 100_000);
+
+    // (origin, beneficiary, amount, expected requires_attestation)
+    let cases: &[(Address, Address, i128, bool)] = &[
+        // US (3_000) -> GB (no rule, 0): stricter is 0 -> always held.
+        (t.vasp_a.clone(), t.vasp_b.clone(), 1, true),
+        // GB (0) -> US (3_000): stricter is 0 -> always held.
+        (t.vasp_b.clone(), t.vasp_a.clone(), 1, true),
+        // US (3_000) -> SG (1_000): stricter is 1_000.
+        (t.vasp_a.clone(), sg.clone(), 999, false),
+        (t.vasp_a.clone(), sg.clone(), 1_000, true),
+        // SG (1_000) -> US (3_000): stricter is 1_000.
+        (sg.clone(), t.vasp_a.clone(), 999, false),
+        (sg.clone(), t.vasp_a.clone(), 1_000, true),
+        // US (3_000) -> JP (5_000): stricter is 3_000.
+        (t.vasp_a.clone(), jp.clone(), 2_999, false),
+        (t.vasp_a.clone(), jp.clone(), 3_000, true),
+        // JP (5_000) -> US (3_000): stricter is 3_000.
+        (jp.clone(), t.vasp_a.clone(), 2_999, false),
+        (jp.clone(), t.vasp_a.clone(), 3_000, true),
+        // SG (1_000) -> JP (5_000): stricter is 1_000.
+        (sg.clone(), jp.clone(), 999, false),
+        (sg.clone(), jp.clone(), 1_000, true),
+        // JP (5_000) -> SG (1_000): stricter is 1_000.
+        (jp.clone(), sg.clone(), 999, false),
+        (jp.clone(), sg.clone(), 1_000, true),
+        // SG (1_000) -> DE (no rule, 0): stricter is 0 -> always held.
+        (sg.clone(), de.clone(), 1, true),
+        // DE (0) -> SG (1_000): stricter is 0 -> always held.
+        (de.clone(), sg.clone(), 1, true),
+        // JP (5_000) -> DE (0): stricter is 0 -> always held.
+        (jp.clone(), de.clone(), 1, true),
+        // DE (0) -> JP (5_000): stricter is 0 -> always held.
+        (de.clone(), jp.clone(), 1, true),
+    ];
+
+    for (origin, beneficiary_vasp, amount, expected) in cases {
+        let id = t.client.submit_payment(
+            origin,
+            beneficiary_vasp,
+            &t.beneficiary,
+            &token,
+            amount,
+            &None,
+        );
+        assert_eq!(
+            t.client.get_payment(&id).requires_attestation,
+            *expected,
+            "amount {amount}"
+        );
+    }
+}
+
+/// The beneficiary's jurisdiction alone can force an attestation that the
+/// originator's jurisdiction would not have required.
+#[test]
+fn beneficiary_jurisdiction_can_raise_requirement() {
+    let t = setup();
+    let token = t.token.address.clone();
+    // JP = 5_000, US = 3_000. Originator US, beneficiary JP: 3_000 is held
+    // even though it is below JP's own 5_000 threshold.
+    t.client.set_threshold(&token, &s(&t.env, "JP"), &5_000);
+    let jp = vasp_in(&t, "Sakura Pay", "JP", 4, 100_000);
+    let id = t
+        .client
+        .submit_payment(&t.vasp_a, &jp, &t.beneficiary, &token, &3_000, &None);
+    assert!(t.client.get_payment(&id).requires_attestation);
+}
+
 // ----- payments ------------------------------------------------------------
 
 #[test]
@@ -4798,6 +4894,47 @@ fn zero_rule_can_be_re_added() {
     let rules = t.client.list_thresholds();
     assert_eq!(rules.len(), 1);
     assert_eq!(rules.get(0).unwrap(), (a, s(&t.env, "US"), 750));
+}
+
+#[test]
+fn list_thresholds_prunes_archived_entries() {
+    let t = setup();
+    let a = t.token.address.clone();
+    t.client.set_threshold(&a, &s(&t.env, "*"), &1_000);
+    // Simulate an index entry whose persistent value is gone (archived).
+    let stale = ThresholdKey {
+        asset: a.clone(),
+        jurisdiction: s(&t.env, "GB"),
+    };
+    let id = t.client.address.clone();
+    t.env.as_contract(&id, || {
+        let mut index: Vec<ThresholdKey> = t
+            .env
+            .storage()
+            .instance()
+            .get(&DataKey::ThresholdList)
+            .unwrap();
+        index.push_back(stale);
+        t.env
+            .storage()
+            .instance()
+            .set(&DataKey::ThresholdList, &index);
+    });
+
+    let rules = t.client.list_thresholds();
+    assert_eq!(rules.len(), 1);
+    assert_eq!(rules.get(0).unwrap(), (a.clone(), s(&t.env, "*"), 1_000));
+
+    // The stale entry is pruned from the index, not just hidden.
+    let after: Vec<ThresholdKey> = t.env.as_contract(&id, || {
+        t.env
+            .storage()
+            .instance()
+            .get(&DataKey::ThresholdList)
+            .unwrap()
+    });
+    assert_eq!(after.len(), 1);
+    assert_eq!(after.get(0).unwrap().jurisdiction, s(&t.env, "*"));
 }
 
 #[test]
