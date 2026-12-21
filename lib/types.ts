@@ -45,6 +45,10 @@ export interface PaymentRecord {
   externalRef?: string
   ivmsVersion?: string
   attestedAt?: number
+  /** Set when the beneficiary VASP raised a query. */
+  queriedAt?: number
+  /** Set when the originator amended the attestation. */
+  amendedAt?: number
   createdAt: number
   /** ledger sequence at submission */
   createdLedger: number
@@ -58,14 +62,19 @@ export type AuditEventType =
   | 'vasp_reg'
   | 'vasp_upd'
   | 'thr_set'
+  | 'exp_cap'
+  | 'min_amt'
+  | 'open_lim'
   | 'admin_chg'
   | 'adm_prop'
   | 'adm_acc'
+  | 'adm_canc'
   | 'pay_sub'
   | 'att_sub'
   | 'att_amd'
   | 'pay_rel'
   | 'pay_rej'
+  | 'pay_canc'
   | 'pay_recl'
 
 export interface AuditEvent {

@@ -160,6 +160,30 @@ export function useAssets(): { assets: AssetOption[]; loading: boolean } {
   return { assets, loading }
 }
 
+/**
+ * On-chain allowlist status (`is_asset_allowed`) for every configured asset.
+ * `allowed` is null while loading or when the read failed.
+ */
+export function useAssetAllowlist(): { allowed: Record<string, boolean | null>; loading: boolean; reload: () => void } {
+  const q = useContractQuery<Record<string, boolean | null>>(
+    async () => {
+      const entries = await Promise.all(
+        ASSETS.map(async a => {
+          try {
+            return [a.contractId, await api.isAssetAllowed(a.contractId)] as const
+          } catch {
+            return [a.contractId, null] as const
+          }
+        }),
+      )
+      return Object.fromEntries(entries)
+    },
+    {},
+    'asset-allowlist',
+  )
+  return { allowed: q.data, loading: q.loading, reload: q.reload }
+}
+
 export function useVasps() {
   const q = useContractQuery<VaspEntry[]>(api.listVasps, [], 'vasps')
   return { vasps: q.data, loading: q.loading, error: q.error, reload: q.reload }
@@ -338,6 +362,12 @@ export function useThresholdAdmin(address?: string) {
 export function useAdmin() {
   const q = useContractQuery<string | null>(api.getAdmin, null, 'admin')
   return { admin: q.data, loading: q.loading, error: q.error, reload: q.reload }
+}
+
+/** On-chain pause flag; shared key so a pause write refreshes every banner. */
+export function usePaused() {
+  const q = useContractQuery<boolean>(api.getPaused, false, 'paused')
+  return { paused: q.data, loading: q.loading, error: q.error, reload: q.reload }
 }
 
 export function usePendingAdmin() {

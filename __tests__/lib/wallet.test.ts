@@ -26,6 +26,13 @@ describe('isValidStellarAddress', () => {
     expect(isValidStellarAddress(withTypo(VALID, VALID.length - 1))).toBe(false)
   })
 
+  it('rejects a well-formed address with a bad checksum', () => {
+    // Same shape as a real key (G + 55 base32 chars) but the checksum is wrong.
+    const badChecksum = 'G' + 'A'.repeat(55)
+    expect(badChecksum).toMatch(/^G[A-Z2-7]{55}$/)
+    expect(isValidStellarAddress(badChecksum)).toBe(false)
+  })
+
   it('rejects the wrong length or prefix', () => {
     expect(isValidStellarAddress(VALID.slice(0, -1))).toBe(false)
     expect(isValidStellarAddress('S' + VALID.slice(1))).toBe(false)

@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from 'next'
 import localFont from 'next/font/local'
 import './globals.css'
 import { Providers } from './providers'
+import { buildCsp } from '@/lib/csp'
 
 const inter = localFont({
   src: [
@@ -40,6 +41,10 @@ export const viewport: Viewport = {
   initialScale: 1,
 }
 
+// Static export has no server to set response headers, so the policy ships as
+// a meta tag in every exported page (see DEPLOYMENT.md).
+const csp = buildCsp({ rpcUrl: process.env.NEXT_PUBLIC_RPC_URL })
+
 export default function RootLayout({
   children,
 }: {
@@ -47,6 +52,9 @@ export default function RootLayout({
 }) {
   return (
     <html lang="en" suppressHydrationWarning>
+      <head>
+        <meta httpEquiv="Content-Security-Policy" content={csp} />
+      </head>
       <body className={`${inter.className} bg-background text-foreground`}>
         <Providers>
           {children}

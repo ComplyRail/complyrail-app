@@ -27,17 +27,17 @@ jobs:
       - name: Format
         run: cargo fmt --check
       - name: Clippy
-        run: cargo clippy --all-targets -- -D warnings
+        run: cargo clippy --locked --all-targets -- -D warnings
       - name: Test
-        run: cargo test
+        run: cargo test --locked
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-deny
-      - name: Advisories
-        run: cargo deny check advisories
+      - name: Dependency policy (advisories, licenses, bans, sources)
+        run: cargo deny --locked check advisories licenses bans sources
       - uses: stellar/stellar-cli@v30.0.1
       - name: Build WASM
-        run: stellar contract build
+        run: stellar contract build -- --locked
       - name: WASM size budget
         env:
           MAX_GROWTH_PERCENT: 5
@@ -65,7 +65,7 @@ jobs:
           FIRST=$(sha256sum "$WASM" | cut -d' ' -f1)
           # Second build from a clean target directory, so nothing is reused
           rm -rf target
-          stellar contract build
+          stellar contract build -- --locked
           SECOND=$(sha256sum "$WASM" | cut -d' ' -f1)
           {
             echo "### Reproducible build"
@@ -91,6 +91,14 @@ jobs:
             git diff -- ../../packages/complyrail-client
             exit 1
           fi
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Type-check generated client
+        working-directory: packages/complyrail-client
+        run: |
+          npm install --legacy-peer-deps
+          npx tsc --noEmit
       - uses: actions/upload-artifact@v4
         with:
           name: complyrail-wasm

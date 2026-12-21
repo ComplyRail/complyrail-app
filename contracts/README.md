@@ -27,7 +27,7 @@ originator VASP                     contract                      beneficiary VA
 
 | Function | Auth | Notes |
 |---|---|---|
-| `__constructor(admin, threshold_admin, payment_ttl?)` | – | runs at deploy time, so setup can't be front-run; `threshold_admin` should be a different key from `admin`; TTL defaults to 7 days, max 100 years (larger values are rejected, so `now + ttl` cannot overflow) |
+| `__constructor(admin, threshold_admin, payment_ttl?)` | – | runs at deploy time, so setup can't be front-run; `threshold_admin` must be a different address from `admin` (`SameAdmin` otherwise); TTL defaults to 7 days, max 100 years (larger values are rejected, so `now + ttl` cannot overflow) |
 | `propose_admin(new_admin)` | admin | replaces any earlier proposal; the new admin takes over only after `accept_admin` |
 | `accept_admin(caller)` | proposed admin | `Unauthorized` for any other address; `NoPendingAdmin` if nothing is proposed |
 | `cancel_admin_proposal()` | admin | `NoPendingAdmin` if nothing is proposed |
@@ -35,7 +35,7 @@ originator VASP                     contract                      beneficiary VA
 | `register_vasp(address, name, jurisdiction, public_key, expires_at?)` | admin | jurisdiction must not be empty or `"*"` (`InvalidJurisdiction`) |
 | `set_vasp_status(address, status, reason)` | admin | `Active` / `Suspended` / `Revoked`. Suspend and revoke need a non-empty `reason` (max 256 bytes). `Revoked` is final. |
 | `set_vasp_expiry(address, expires_at?)` | admin | |
-| `update_vasp(address, name, jurisdiction)` | admin | same jurisdiction rule as `register_vasp`; emits `vasp_upd` with old and new values; changes apply to payments submitted afterwards, pending payments keep the jurisdiction they were submitted under |
+| `update_vasp(address, name, jurisdiction)` | admin | same jurisdiction rule as `register_vasp`; emits `vasp_upd` with old and new values; changes apply to payments submitted afterwards, pending payments keep the jurisdiction they were submitted under. Allowed while the VASP is `Active` or `Suspended`; a `Revoked` VASP's metadata is frozen (`VaspRevoked`) |
 | `rotate_vasp_key(address, new_key)` | admin | replaces the encryption key only; emits `vasp_upd` with sha256 of old and new keys; payments are unaffected |
 | `get_vasp`, `is_vasp_active`, `list_vasps` | – | read |
 | `set_threshold(asset, jurisdiction, amount)` / `get_threshold` | threshold admin / – | `amount` must be `0 ..= 9223372036854775807` (`i64::MAX`, the classic Stellar asset maximum); larger values fail with `InvalidThreshold`. The threshold admin is a separate role from the admin, so one key cannot both admit a VASP and lower a threshold. Setting `0` drops the rule from `list_thresholds` but still answers `get_threshold` with 0 (no `"*"` fallback) |
@@ -46,10 +46,24 @@ originator VASP                     contract                      beneficiary VA
 | `submit_attestation(id, hash, ivms_version)` | from_vasp | once per payment; only before `expires_at` |
 | `release_payment(id, caller)` | to_vasp or admin | requires attestation if over threshold; only before `expires_at` |
 | `reject_payment(id, caller, reason, evidence_hash?)` | to_vasp or admin | refunds originator; `reason` must not be empty or whitespace-only (`InvalidInput`), max 256 bytes; `evidence_hash` is the sha256 of the off-chain evidence document (UTF-8 JSON), emitted in `pay_rej` |
+| `cancel_payment(id)` | from_vasp | withdraws a held payment and refunds the originator immediately; allowed while `Pending` or `Queried`, but not once an attestation exists (`AlreadyAttested`). Emits `pay_canc` |
 | `reclaim_expired(id)` | from_vasp | only after `expires_at` |
+| `reclaim_inactive(id)` | from_vasp | before `expires_at`, only when the receiving VASP is inactive; works for `Pending` and `Queried` payments |
 | `get_payment`, `payment_count` | – | read |
 | `list_payments(start, limit)` | – | ids `start..start+limit`, ascending; `limit` capped at 100 |
 | `list_payments_by_vasp(vasp, start, limit)` | – | that VASP's payments (as originator or beneficiary), in submission order; same cap (100) |
+
+### VASP metadata policy
+
+`update_vasp` changes a VASP's name and jurisdiction. Whether that is allowed depends on the VASP's status:
+
+| Status | Metadata update | Why |
+|---|---|---|
+| `Active` | allowed | Normal corrections to the registry record. |
+| `Suspended` | allowed | Suspension is reversible; the record must stay correctable while the VASP is blocked. |
+| `Revoked` | rejected with `VaspRevoked` | Revocation is final, so the record is frozen as the audit trail of the VASP that was revoked. |
+
+The rule is enforced in `update_vasp` and shown on the VASP detail page.
 
 ### Release and reclaim windows
 
@@ -61,6 +75,8 @@ A held payment has one window per party, and they never overlap:
 | `now >= expires_at` | `PaymentExpired` (no grace period) | allowed (originator) |
 
 The boundary is inclusive for reclaim: at exactly `expires_at` the originator can reclaim and the beneficiary can no longer release. Whichever transaction lands first can therefore never race the other.
+
+`reclaim_inactive(id)` lets the originating VASP reclaim immediately, before `expires_at`, when the receiving VASP is no longer active (revoked, suspended or expired). It applies to any open payment — `Pending` or `Queried` — so a payment the beneficiary has queried can still be reclaimed once the receiver goes inactive. Release and reject remain limited to `Pending`.
 
 ### Storage lifetime (escrow must not be archived)
 
@@ -74,7 +90,11 @@ Soroban archives a persistent entry once its TTL runs out, so an untouched held 
 
 The old fixed 30-day horizon was enough for the 7-day default, but any `payment_ttl` above 30 days let an untouched payment be archived before the originator could reclaim it. The contract instance (TTL config and VASP list) uses the same horizon so it never expires before the payments it governs. The horizon is still capped by the network's maximum entry TTL.
 
-Events use the same names as the dashboard's audit log: `vasp_reg`, `vasp_upd`, `thr_set`, `pay_sub`, `att_sub`, `pay_rel`, `pay_rej`, `pay_recl`.
+Events use the same names as the dashboard's audit log: `vasp_reg`, `vasp_upd`, `thr_set`, `exp_cap`, `min_amt`, `open_lim`, `pay_sub`, `att_sub`, `pay_rel`, `pay_rej`, `pay_canc`, `pay_recl`.
+
+### Withdrawing a `Queried` payment
+
+The originator may withdraw a payment the beneficiary has queried: `cancel_payment` accepts `Pending` and `Queried`, refunds the escrow immediately and emits `pay_canc`. A payment that already carries an attestation cannot be cancelled (`AlreadyAttested`) — the originator amends it instead. The reasoning is in [docs/queried-withdrawal.md](../docs/queried-withdrawal.md).
 
 ## Error codes
 

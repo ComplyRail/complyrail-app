@@ -21,8 +21,9 @@
 //! sets Travel Rule thresholds, so one compromised key cannot do both.
 //!
 //! Every state change emits an event whose topic matches the dashboard's
-//! audit log types (`vasp_reg`, `vasp_upd`, `thr_set`, `admin_chg`, `pay_sub`,
-//! `att_sub`, `pay_rel`, `pay_rej`, `pay_canc`, `pay_recl`).
+//! audit log types (`vasp_reg`, `vasp_upd`, `thr_set`, `exp_cap`, `min_amt`, `open_lim`, `admin_chg`,
+//! `adm_prop`, `adm_acc`, `adm_canc`, `adm_exp`, `pay_sub`, `att_sub`, `pay_rel`, `pay_rej`, `pay_canc`,
+//! `pay_recl`).
 
 use soroban_sdk::{
     contract, contracterror, contractevent, contractimpl, contracttype, panic_with_error, token, Address,
@@ -70,9 +71,17 @@ pub const MAX_REFUND_BATCH: u64 = 100;
 /// Upper bound on the number of ids a single `payments_for_vasp` call returns.
 pub const MAX_PAGE_SIZE: u32 = 100;
 
+/// Number of payment ids stored in one chunk of a VASP's payment index, so no
+/// single entry grows with the number of payments the VASP has seen.
+pub const VASP_PAYMENT_PAGE: u32 = 100;
+
 /// Bounds for `set_payment_ttl`: 1 hour to 90 days.
 pub const MIN_PAYMENT_TTL: u64 = 60 * 60;
 pub const MAX_PAYMENT_TTL: u64 = 90 * 24 * 60 * 60;
+
+/// How long (seconds) a pending admin proposal stays acceptable: 3 days.
+/// After this the proposal lapses and `accept_admin` rejects it.
+pub const ADMIN_PROPOSAL_TTL: u64 = 3 * 24 * 60 * 60;
 
 const DAY_IN_LEDGERS: u32 = 17_280;
 /// Stellar closes a ledger roughly every 5 seconds.
@@ -115,6 +124,8 @@ pub enum Error {
     ExpiryOverflow = 38,
     /// `accept_admin` or `cancel_admin_proposal` was called with no proposal pending.
     NoPendingAdmin = 37,
+    /// The pending admin proposal's TTL has elapsed; propose again.
+    AdminProposalExpired = 39,
     SameVasp = 13,
     InvalidThreshold = 14,
     /// A revoked VASP is terminal and cannot change status again.
@@ -152,7 +163,16 @@ pub enum Error {
     /// The originating VASP already has the maximum number of held payments open.
     OpenLimitReached = 30,
     InvalidLimit = 31,
+    /// The payment has used up its allowed query/amend cycles.
+    QueryLimitReached = 39,
+    /// The constructor was given the same address for `admin` and
+    /// `threshold_admin`; the two roles must be separate keys.
+    SameAdmin = 40,
 }
+
+/// Default cap on query/amend cycles a single payment may go through.
+/// Admin can change it with `set_max_query_cycles`.
+pub const DEFAULT_MAX_QUERY_CYCLES: u32 = 5;
 
 /// Upper bound on the reason attached to a status change, in bytes.
 pub const MAX_REASON_LEN: u32 = 256;
@@ -222,6 +242,10 @@ pub struct Payment {
     pub attested_at: Option<u64>,
     /// Set when `to_vasp` confirms it has checked the IVMS101 payload.
     pub acknowledged_at: Option<u64>,
+    /// Set when `to_vasp` raises a query on the payment.
+    pub queried_at: Option<u64>,
+    /// Set when the originator amends the attestation after a query.
+    pub amended_at: Option<u64>,
     pub created_at: u64,
     /// Ledger sequence at submission, for ordering events against the ledger.
     pub created_ledger: u32,
@@ -240,6 +264,8 @@ enum DataKey {
     Admin,
     /// Admin proposed by `propose_admin`, not yet accepted.
     PendingAdmin,
+    /// Unix timestamp after which the pending admin proposal lapses.
+    PendingAdminExpiresAt,
     ThresholdAdmin,
     PaymentTtl,
     NextPaymentId,
@@ -257,9 +283,12 @@ enum DataKey {
     Paused,
     MaxOpenPerVasp,
     OpenCount(Address),
-    /// Ids of every payment this VASP originated or is the recipient of, in
-    /// submission order.
-    VaspPayments(Address),
+    /// Number of ids in this VASP's payment index.
+    VaspPaymentCount(Address),
+    /// One chunk of this VASP's payment index: ids of every payment it
+    /// originated or is the recipient of, in submission order. Chunk `page`
+    /// holds positions `page * VASP_PAYMENT_PAGE .. (page + 1) * VASP_PAYMENT_PAGE`.
+    VaspPayments(Address, u32),
     /// Ids of payments currently held in escrow, in submission order.
     PendingPayments,
     /// Reverse lookup from an attestation hash to the payment that first
@@ -271,6 +300,10 @@ enum DataKey {
     MinAmount(Address),
     /// Per-(originator, asset) sum of currently held (pending) amounts.
     Exposure(Address, Address),
+    /// Admin-set cap on query/amend cycles per payment.
+    MaxQueryCycles,
+    /// Number of query/amend cycles a payment has used.
+    QueryCount(u64),
 }
 
 /// One configured threshold rule, as stored in the threshold index.
@@ -371,6 +404,54 @@ fn load_vasp(env: &Env, addr: &Address) -> Result<VaspEntry, Error> {
         .ok_or(Error::VaspNotFound)?;
     bump_persistent(env, &key);
     Ok(v)
+}
+
+/// X25519 low-order points: every value whose scalar multiplication yields the
+/// identity, so a shared secret with them is all zeros. Includes the all-zero
+/// key and the canonical small-order points (order 1, 2, 4 and 8).
+const LOW_ORDER_X25519: [[u8; 32]; 7] = [
+    [0u8; 32],
+    [
+        1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0,
+    ],
+    [
+        0xe0, 0xeb, 0x7a, 0x7c, 0x3b, 0x41, 0xb8, 0xae, 0x16, 0x56, 0xe3, 0xfa, 0xf1, 0x9f, 0xc4,
+        0x6a, 0xda, 0x09, 0x8d, 0xeb, 0x9c, 0x32, 0xb1, 0xfd, 0x86, 0x62, 0x05, 0x16, 0x5f, 0x49,
+        0xb8, 0x00,
+    ],
+    [
+        0x5f, 0x9c, 0x95, 0xbc, 0xa3, 0x50, 0x8c, 0x24, 0xb1, 0xd0, 0xb1, 0x55, 0x9c, 0x83, 0xef,
+        0x5b, 0x04, 0x44, 0x5c, 0xc4, 0x58, 0x1c, 0x8e, 0x86, 0xd8, 0x22, 0x4e, 0xdd, 0xd0, 0x9f,
+        0x11, 0x57,
+    ],
+    [
+        0xec, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        0xff, 0x7f,
+    ],
+    [
+        0xed, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        0xff, 0x7f,
+    ],
+    [
+        0xee, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        0xff, 0x7f,
+    ],
+];
+
+/// Reject an all-zero or low-order X25519 public key: encrypting to it would
+/// produce an all-zero shared secret that anyone can derive.
+fn validate_public_key(key: &BytesN<32>) -> Result<(), Error> {
+    let bytes = key.to_array();
+    for bad in LOW_ORDER_X25519.iter() {
+        if bytes == *bad {
+            return Err(Error::InvalidInput);
+        }
+    }
+    Ok(())
 }
 
 /// sha256 of a 32-byte public key, as emitted in `VaspKeyRotated`.
@@ -511,6 +592,14 @@ fn check_reason_not_blank(reason: &String) -> Result<(), Error> {
     Ok(())
 }
 
+/// Rejects an empty VASP name.
+fn check_name_not_empty(name: &String) -> Result<(), Error> {
+    if name.is_empty() {
+        return Err(Error::InvalidInput);
+    }
+    Ok(())
+}
+
 /// Rejects a free-text value longer than `max` bytes.
 fn check_max_len(value: &String, max: u32) -> Result<(), Error> {
     if value.len() > max {
@@ -555,13 +644,19 @@ fn update_threshold_index(env: &Env, asset: &Address, jurisdiction: &String, act
 fn threshold_for(env: &Env, asset: &Address, jurisdiction: &String) -> i128 {
     let exact = DataKey::Threshold(asset.clone(), jurisdiction.clone());
     if let Some(t) = env.storage().persistent().get::<_, i128>(&exact) {
+        // A rule that is read is still in use, so keep it live for another
+        // horizon instead of letting it archive while it governs payments.
+        bump_persistent(env, &exact);
         return t;
     }
     let wildcard = DataKey::Threshold(asset.clone(), String::from_str(env, "*"));
-    env.storage()
-        .persistent()
-        .get::<_, i128>(&wildcard)
-        .unwrap_or(0)
+    match env.storage().persistent().get::<_, i128>(&wildcard) {
+        Some(t) => {
+            bump_persistent(env, &wildcard);
+            t
+        }
+        None => 0,
+    }
 }
 
 /// Appends a change to the rule's history, dropping the oldest entries so the
@@ -629,8 +724,17 @@ fn set_exposure(env: &Env, vasp: &Address, asset: &Address, amount: i128) {
     bump_persistent(env, &key);
 }
 
+fn vasp_payment_count(env: &Env, vasp: &Address) -> u32 {
+    env.storage()
+        .persistent()
+        .get(&DataKey::VaspPaymentCount(vasp.clone()))
+        .unwrap_or(0)
+}
+
 fn index_vasp_payment(env: &Env, vasp: &Address, payment_id: u64) {
-    let key = DataKey::VaspPayments(vasp.clone());
+    let count = vasp_payment_count(env, vasp);
+    let page = count / VASP_PAYMENT_PAGE;
+    let key = DataKey::VaspPayments(vasp.clone(), page);
     let mut ids: Vec<u64> = env
         .storage()
         .persistent()
@@ -639,6 +743,42 @@ fn index_vasp_payment(env: &Env, vasp: &Address, payment_id: u64) {
     ids.push_back(payment_id);
     env.storage().persistent().set(&key, &ids);
     bump_persistent(env, &key);
+
+    let count_key = DataKey::VaspPaymentCount(vasp.clone());
+    env.storage().persistent().set(&count_key, &(count + 1));
+    bump_persistent(env, &count_key);
+}
+
+/// Ids of `vasp`'s payment index in `[start, end)`, read chunk by chunk.
+fn vasp_payment_ids(env: &Env, vasp: &Address, start: u32, end: u32) -> Vec<u64> {
+    let mut out = Vec::new(env);
+    let mut i = start;
+    while i < end {
+        let page = i / VASP_PAYMENT_PAGE;
+        let offset = i % VASP_PAYMENT_PAGE;
+        let ids: Vec<u64> = env
+            .storage()
+            .persistent()
+            .get(&DataKey::VaspPayments(vasp.clone(), page))
+            .unwrap_or_else(|| Vec::new(env));
+        let mut j = offset;
+        while j < VASP_PAYMENT_PAGE && i < end {
+            if let Some(id) = ids.get(j) {
+                out.push_back(id);
+            }
+            j += 1;
+            i += 1;
+        }
+        if ids.len() < VASP_PAYMENT_PAGE {
+            break;
+        }
+    }
+    out
+}
+
+/// Number of chunks a VASP's payment index is spread over.
+fn vasp_payment_pages(count: u32) -> u32 {
+    (count + VASP_PAYMENT_PAGE - 1) / VASP_PAYMENT_PAGE
 }
 
 fn pending_index_add(env: &Env, payment_id: u64) {
@@ -777,6 +917,35 @@ pub struct ThresholdSet {
     pub removed: bool,
 }
 
+#[contractevent(topics = ["exp_cap"])]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ExposureCapSet {
+    #[topic]
+    pub vasp: Address,
+    pub asset: Address,
+    pub old_cap: Option<i128>,
+    pub new_cap: i128,
+}
+
+#[contractevent(topics = ["min_amt"])]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MinAmountSet {
+    #[topic]
+    pub asset: Address,
+    pub old_min: i128,
+    pub new_min: i128,
+}
+
+/// Emitted when the admin changes the maximum number of open (held) payments
+/// one originating VASP may have. Carries both limits so the audit log shows
+/// the exact change.
+#[contractevent(topics = ["open_lim"])]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MaxOpenPerVaspSet {
+    pub old_limit: u32,
+    pub new_limit: u32,
+}
+
 #[contractevent(topics = ["admin_chg"])]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AdminChanged {
@@ -897,6 +1066,22 @@ pub struct AdminAccepted {
     pub new_admin: Address,
 }
 
+/// Emitted when the current admin withdraws a pending admin proposal.
+#[contractevent(topics = ["adm_canc"])]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AdminProposalCancelled {
+    pub proposed: Address,
+}
+
+/// Emitted when a pending admin proposal is found to have lapsed, i.e. when
+/// `accept_admin` is called after its TTL has elapsed.
+#[contractevent(topics = ["adm_exp"])]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AdminProposalExpired {
+    pub proposed: Address,
+    pub expired_at: u64,
+}
+
 #[contractevent(topics = ["pay_rej"])]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PaymentRejected {
@@ -920,6 +1105,8 @@ pub struct PaymentCancelled {
     pub id: u64,
     pub asset: Address,
     pub amount: i128,
+    /// Address that performed the cancellation (the originating VASP).
+    pub by: Address,
 }
 
 #[contractevent(topics = ["pay_recl"])]
@@ -928,6 +1115,10 @@ pub struct PaymentReclaimed {
     #[topic]
     pub id: u64,
     pub amount: i128,
+    /// Why the payment was reclaimed: `"expired"` after `expires_at`, or
+    /// `"receiver_inactive"` for an early reclaim while the receiver is
+    /// revoked, suspended or expired.
+    pub reason: String,
 }
 
 // ---------------------------------------------------------------------------
@@ -946,6 +1137,9 @@ impl ComplyRail {
         threshold_admin: Address,
         payment_ttl: Option<u64>,
     ) {
+        if admin == threshold_admin {
+            panic_with_error!(&env, Error::SameAdmin);
+        }
         let ttl = payment_ttl.unwrap_or(DEFAULT_PAYMENT_TTL);
         if ttl > MAX_CONSTRUCTOR_TTL {
             panic_with_error!(&env, Error::InvalidTtl);
@@ -964,13 +1158,26 @@ impl ComplyRail {
         admin(&env)
     }
 
+    /// Address allowed to set Travel Rule thresholds.
+    pub fn threshold_admin(env: Env) -> Result<Address, Error> {
+        env.storage()
+            .instance()
+            .get(&DataKey::ThresholdAdmin)
+            .ok_or(Error::NotInitialized)
+    }
+
     /// Step 1 of a handover: the current admin proposes `new_admin`. Replaces
     /// any earlier proposal and changes nothing until `accept_admin`.
     pub fn propose_admin(env: Env, new_admin: Address) -> Result<(), Error> {
         require_admin(&env)?;
-        env.storage()
-            .instance()
-            .set(&DataKey::PendingAdmin, &new_admin);
+        let expires_at = env
+            .ledger()
+            .timestamp()
+            .checked_add(ADMIN_PROPOSAL_TTL)
+            .ok_or(Error::ExpiryOverflow)?;
+        let s = env.storage().instance();
+        s.set(&DataKey::PendingAdmin, &new_admin);
+        s.set(&DataKey::PendingAdminExpiresAt, &expires_at);
         bump_instance(&env);
         AdminProposed {
             proposed: new_admin,
@@ -980,7 +1187,9 @@ impl ComplyRail {
     }
 
     /// Step 2: the proposed admin accepts. `caller` must be the proposed
-    /// address and must sign; any other address gets `Unauthorized`.
+    /// address and must sign; any other address gets `Unauthorized`. A
+    /// proposal older than `ADMIN_PROPOSAL_TTL` lapses: it is cleared, an
+    /// `adm_exp` event is emitted and `AdminProposalExpired` is returned.
     pub fn accept_admin(env: Env, caller: Address) -> Result<(), Error> {
         caller.require_auth();
         let pending: Address = env
@@ -991,10 +1200,28 @@ impl ComplyRail {
         if caller != pending {
             return Err(Error::Unauthorized);
         }
+        let expires_at: u64 = env
+            .storage()
+            .instance()
+            .get(&DataKey::PendingAdminExpiresAt)
+            .unwrap_or(0);
+        if env.ledger().timestamp() >= expires_at {
+            let s = env.storage().instance();
+            s.remove(&DataKey::PendingAdmin);
+            s.remove(&DataKey::PendingAdminExpiresAt);
+            bump_instance(&env);
+            AdminProposalExpired {
+                proposed: pending,
+                expired_at: expires_at,
+            }
+            .publish(&env);
+            return Err(Error::AdminProposalExpired);
+        }
         let previous = admin(&env)?;
         let s = env.storage().instance();
         s.set(&DataKey::Admin, &pending);
         s.remove(&DataKey::PendingAdmin);
+        s.remove(&DataKey::PendingAdminExpiresAt);
         bump_instance(&env);
         AdminAccepted {
             previous,
@@ -1008,17 +1235,27 @@ impl ComplyRail {
     pub fn cancel_admin_proposal(env: Env) -> Result<(), Error> {
         require_admin(&env)?;
         let s = env.storage().instance();
-        if !s.has(&DataKey::PendingAdmin) {
-            return Err(Error::NoPendingAdmin);
-        }
+        let pending = match s.get(&DataKey::PendingAdmin) {
+            Some(p) => p,
+            None => return Err(Error::NoPendingAdmin),
+        };
         s.remove(&DataKey::PendingAdmin);
+        s.remove(&DataKey::PendingAdminExpiresAt);
         bump_instance(&env);
+        AdminProposalCancelled { proposed: pending }.publish(&env);
         Ok(())
     }
 
     /// The proposed admin awaiting `accept_admin`, if any.
     pub fn pending_admin(env: Env) -> Option<Address> {
         env.storage().instance().get(&DataKey::PendingAdmin)
+    }
+
+    /// Unix timestamp after which the pending admin proposal lapses, if any.
+    pub fn pending_admin_expires_at(env: Env) -> Option<u64> {
+        env.storage()
+            .instance()
+            .get(&DataKey::PendingAdminExpiresAt)
     }
 
     // ----- VASP registry ---------------------------------------------------
@@ -1032,12 +1269,14 @@ impl ComplyRail {
         expires_at: Option<u64>,
     ) -> Result<(), Error> {
         require_admin(&env)?;
+        check_name_not_empty(&name)?;
         check_max_len(&name, MAX_NAME_LEN)?;
         check_max_len(&jurisdiction, MAX_JURISDICTION_LEN)?;
         validate_jurisdiction(&env, &jurisdiction)?;
         let jurisdiction =
             normalise_jurisdiction(&env, &jurisdiction).ok_or(Error::UnknownJurisdiction)?;
         require_future_expiry(&env, expires_at)?;
+        validate_public_key(&public_key)?;
         if env
             .storage()
             .persistent()
@@ -1113,6 +1352,9 @@ impl ComplyRail {
         require_admin(&env)?;
         require_future_expiry(&env, expires_at)?;
         let mut v = load_vasp(&env, &address)?;
+        if v.status == VaspStatus::Revoked {
+            return Err(Error::VaspRevoked);
+        }
         v.expires_at = expires_at;
         save_vasp(&env, &v);
         VaspUpdated {
@@ -1130,6 +1372,7 @@ impl ComplyRail {
     /// keep their from/to VASP addresses, amounts, status and attestation.
     pub fn rotate_vasp_key(env: Env, address: Address, new_key: BytesN<32>) -> Result<(), Error> {
         require_admin(&env)?;
+        validate_public_key(&new_key)?;
         let mut v = load_vasp(&env, &address)?;
         let old_key_hash = key_hash(&env, &v.public_key);
         let new_key_hash = key_hash(&env, &new_key);
@@ -1152,6 +1395,11 @@ impl ComplyRail {
     /// they were submitted under: neither their attestation requirement nor
     /// their release path changes. The old and new values are emitted on
     /// `vasp_upd`.
+    ///
+    /// Metadata policy: `Active` and `Suspended` VASPs may be updated (a
+    /// suspension is reversible, so the record stays correctable). A `Revoked`
+    /// VASP is terminal and its metadata is frozen: the call fails with
+    /// `VaspRevoked`.
     pub fn update_vasp(
         env: Env,
         address: Address,
@@ -1159,9 +1407,14 @@ impl ComplyRail {
         jurisdiction: String,
     ) -> Result<(), Error> {
         require_admin(&env)?;
+        check_name_not_empty(&name)?;
+        check_max_len(&name, MAX_NAME_LEN)?;
         check_max_len(&jurisdiction, MAX_JURISDICTION_LEN)?;
         validate_jurisdiction(&env, &jurisdiction)?;
         let mut v = load_vasp(&env, &address)?;
+        if v.status == VaspStatus::Revoked {
+            return Err(Error::VaspRevoked);
+        }
         let event = VaspMetadataUpdated {
             address: address.clone(),
             old_name: v.name.clone(),
@@ -1326,9 +1579,17 @@ impl ComplyRail {
         if amount < 0 {
             return Err(Error::InvalidAmount);
         }
-        let key = DataKey::ExposureCap(vasp, asset);
+        let key = DataKey::ExposureCap(vasp.clone(), asset.clone());
+        let old_cap: Option<i128> = env.storage().persistent().get(&key);
         env.storage().persistent().set(&key, &amount);
         bump_persistent(&env, &key);
+        ExposureCapSet {
+            vasp,
+            asset,
+            old_cap,
+            new_cap: amount,
+        }
+        .publish(&env);
         Ok(())
     }
 
@@ -1339,9 +1600,16 @@ impl ComplyRail {
         if amount < 0 {
             return Err(Error::InvalidAmount);
         }
-        let key = DataKey::MinAmount(asset);
+        let key = DataKey::MinAmount(asset.clone());
+        let old_min: i128 = env.storage().persistent().get(&key).unwrap_or(0);
         env.storage().persistent().set(&key, &amount);
         bump_persistent(&env, &key);
+        MinAmountSet {
+            asset,
+            old_min,
+            new_min: amount,
+        }
+        .publish(&env);
         Ok(())
     }
 
@@ -1374,10 +1642,16 @@ impl ComplyRail {
         if limit == 0 {
             return Err(Error::InvalidLimit);
         }
+        let old_limit = max_open_per_vasp(&env);
         env.storage()
             .instance()
             .set(&DataKey::MaxOpenPerVasp, &limit);
         bump_instance(&env);
+        MaxOpenPerVaspSet {
+            old_limit,
+            new_limit: limit,
+        }
+        .publish(&env);
         Ok(())
     }
 
@@ -1553,6 +1827,8 @@ impl ComplyRail {
             ivms_version: None,
             attested_at: None,
             acknowledged_at: None,
+            queried_at: None,
+            amended_at: None,
             created_at: now,
             created_ledger: env.ledger().sequence(),
             expires_at: now.checked_add(ttl).ok_or(Error::ExpiryOverflow)?,
@@ -1648,6 +1924,9 @@ impl ComplyRail {
         let mut p = load_payment(&env, payment_id)?;
         p.from_vasp.require_auth();
         require_open(&p)?;
+        if env.ledger().timestamp() >= p.expires_at {
+            return Err(Error::PaymentExpired);
+        }
         if p.acknowledged_at.is_some() {
             return Err(Error::AlreadyAcknowledged);
         }
@@ -1661,7 +1940,19 @@ impl ComplyRail {
         p.attestation_hash = Some(attestation_hash.clone());
         p.ivms_version = Some(ivms_version.clone());
         p.attested_at = Some(now);
+        p.amended_at = Some(now);
         save_payment(&env, &p);
+        // The reverse lookup follows the current hash only: the superseded
+        // hash stops resolving, and the new hash is claimed if unowned.
+        let old_key = DataKey::AttestationOwner(old_hash.clone());
+        if env.storage().persistent().get(&old_key) == Some(payment_id) {
+            env.storage().persistent().remove(&old_key);
+        }
+        let new_key = DataKey::AttestationOwner(attestation_hash.clone());
+        if !env.storage().persistent().has(&new_key) {
+            env.storage().persistent().set(&new_key, &payment_id);
+            bump_persistent(&env, &new_key);
+        }
         AttestationAmended {
             id: payment_id,
             old_hash,
@@ -1685,6 +1976,11 @@ impl ComplyRail {
             return Err(Error::AlreadyAcknowledged);
         }
         let now = env.ledger().timestamp();
+        // The acknowledgement window closes exactly at `expires_at`; from that
+        // ledger on only `reclaim_expired` can settle the payment.
+        if now >= p.expires_at {
+            return Err(Error::PaymentExpired);
+        }
         p.acknowledged_at = Some(now);
         save_payment(&env, &p);
         AttestationAcknowledged {
@@ -1759,6 +2055,7 @@ impl ComplyRail {
             return Err(Error::AlreadyAcknowledged);
         }
         p.status = PaymentStatus::Queried;
+        p.queried_at = Some(env.ledger().timestamp());
         save_payment(&env, &p);
         PaymentQueried {
             id: payment_id,
@@ -1823,6 +2120,7 @@ impl ComplyRail {
         PaymentReclaimed {
             id: payment_id,
             amount,
+            reason: String::from_str(&env, "expired"),
         }
         .publish(&env);
         Ok(())
@@ -1834,7 +2132,7 @@ impl ComplyRail {
     pub fn reclaim_inactive(env: Env, payment_id: u64) -> Result<(), Error> {
         let mut p = load_payment(&env, payment_id)?;
         p.from_vasp.require_auth();
-        require_pending(&p)?;
+        require_open(&p)?;
         let receiver = load_vasp(&env, &p.to_vasp)?;
         if vasp_is_active(&env, &receiver) {
             return Err(Error::ReceiverStillActive);
@@ -1845,6 +2143,7 @@ impl ComplyRail {
         PaymentReclaimed {
             id: payment_id,
             amount,
+            reason: String::from_str(&env, "receiver_inactive"),
         }
         .publish(&env);
         Ok(())
@@ -1859,7 +2158,7 @@ impl ComplyRail {
         start_id: u64,
         limit: u64,
     ) -> Result<u64, Error> {
-        require_admin(&env)?;
+        let admin_addr = require_admin(&env)?;
         if limit > MAX_REFUND_BATCH {
             return Err(Error::BatchTooLarge);
         }
@@ -1889,7 +2188,7 @@ impl ComplyRail {
                         reason: String::from_str(&env, "receiver_inactive"),
                         evidence_hash: None,
                         resolved_ledger: env.ledger().sequence(),
-                                by: admin(&env)?,
+                                by: admin_addr.clone(),
         }
                     .publish(&env);
                 }
@@ -1902,10 +2201,15 @@ impl ComplyRail {
     /// Originating VASP withdraws a held payment before any attestation was
     /// submitted. Funds return to the originator immediately, without waiting
     /// for the reclaim window.
+    ///
+    /// Allowed while `Pending` or `Queried`: a query is the beneficiary asking
+    /// for more information, and the originator may answer it by withdrawing
+    /// instead of amending. A payment that already carries an attestation
+    /// cannot be cancelled (see docs/queried-withdrawal.md).
     pub fn cancel_payment(env: Env, payment_id: u64) -> Result<(), Error> {
         let mut p = load_payment(&env, payment_id)?;
         p.from_vasp.require_auth();
-        require_pending(&p)?;
+        require_open(&p)?;
         if p.attestation_hash.is_some() {
             return Err(Error::AlreadyAttested);
         }
@@ -1916,6 +2220,7 @@ impl ComplyRail {
             id: payment_id,
             asset: p.asset.clone(),
             amount,
+            by: to.clone(),
         }
         .publish(&env);
         Ok(())
@@ -1929,16 +2234,17 @@ impl ComplyRail {
     /// submission order. Returns at most `min(limit, MAX_PAGE_SIZE)` ids
     /// starting at offset `start`; an out-of-range `start` yields an empty Vec.
     pub fn payments_for_vasp(env: Env, vasp: Address, start: u32, limit: u32) -> Vec<u64> {
-        let ids: Vec<u64> = env
-            .storage()
-            .persistent()
-            .get(&DataKey::VaspPayments(vasp))
-            .unwrap_or_else(|| Vec::new(&env));
-        page_of(&env, &ids, start, limit)
+        let count = vasp_payment_count(&env, &vasp);
+        let end = start.saturating_add(limit.min(MAX_PAGE_SIZE)).min(count);
+        if start >= end {
+            return Vec::new(&env);
+        }
+        vasp_payment_ids(&env, &vasp, start, end)
     }
 
-    /// The payment that first recorded `attestation_hash`, if any. Lets a VASP
-    /// that holds an IVMS101 payload find the payment it belongs to.
+    /// The payment whose *current* attestation hash is `attestation_hash`, if
+    /// any. Lets a VASP that holds an IVMS101 payload find the payment it
+    /// belongs to. A hash superseded by `amend_attestation` no longer resolves.
     pub fn find_payment_by_attestation(env: Env, attestation_hash: BytesN<32>) -> Option<u64> {
         let key = DataKey::AttestationOwner(attestation_hash);
         let id: Option<u64> = env.storage().persistent().get(&key);
@@ -1957,6 +2263,42 @@ impl ComplyRail {
             .get(&DataKey::PendingPayments)
             .unwrap_or_else(|| Vec::new(&env));
         page_of(&env, &ids, start, limit)
+    }
+
+    /// Held payments that are expired and still open (`Pending` or `Queried`),
+    /// in submission order. Lets reclaim keepers page through what they can
+    /// reclaim. Paged like `list_pending`: at most `min(limit, MAX_PAGE_SIZE)`
+    /// ids starting at offset `start`; an out-of-range `start` is empty.
+    pub fn list_expired_unresolved(env: Env, start: u32, limit: u32) -> Vec<u64> {
+        let ids: Vec<u64> = env
+            .storage()
+            .persistent()
+            .get(&DataKey::PendingPayments)
+            .unwrap_or_else(|| Vec::new(&env));
+        let now = env.ledger().timestamp();
+        let mut out = Vec::new(&env);
+        let mut matched: u32 = 0;
+        let want = limit.min(MAX_PAGE_SIZE);
+        for id in ids.iter() {
+            if matched >= start.saturating_add(want) {
+                break;
+            }
+            let Ok(p) = load_payment(&env, id) else {
+                continue;
+            };
+            let open = matches!(
+                p.status,
+                PaymentStatus::Pending | PaymentStatus::Queried
+            );
+            if !open || now < p.expires_at {
+                continue;
+            }
+            if matched >= start {
+                out.push_back(id);
+            }
+            matched += 1;
+        }
+        out
     }
 
     /// Number of payments ever submitted (ids are `0..payment_count`).
@@ -1989,20 +2331,21 @@ impl ComplyRail {
     /// `limit` is capped at `MAX_PAGE_SIZE`.
     pub fn list_payments_by_vasp(env: Env, vasp: Address, start: u64, limit: u32) -> Vec<Payment> {
         let mut out = Vec::new(&env);
-        let ids: Vec<u64> = env
-            .storage()
-            .persistent()
-            .get(&DataKey::VaspPayments(vasp))
-            .unwrap_or_else(|| Vec::new(&env));
-        let end = start.saturating_add(page_len(limit)).min(ids.len() as u64);
-        let mut n = start;
-        while n < end {
-            if let Some(id) = ids.get(n as u32) {
-                if let Ok(p) = load_payment(&env, id) {
-                    out.push_back(p);
-                }
+        let count = u64::from(vasp_payment_count(&env, &vasp));
+        let end = start.saturating_add(page_len(limit)).min(count);
+        if start >= end || start > u64::from(u32::MAX) {
+            return out;
+        }
+        let ids = vasp_payment_ids(
+            &env,
+            &vasp,
+            start as u32,
+            end.min(u64::from(u32::MAX)) as u32,
+        );
+        for id in ids.iter() {
+            if let Ok(p) = load_payment(&env, id) {
+                out.push_back(p);
             }
-            n += 1;
         }
         out
     }
