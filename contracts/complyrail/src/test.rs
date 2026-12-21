@@ -2793,7 +2793,8 @@ fn refund_batch_emits_rejected_events_with_admin_as_by() {
     t.client
         .set_vasp_status(&t.vasp_b, &VaspStatus::Revoked, &s(&t.env, "test reason"));
     let contract = t.client.address.clone();
-    let before = t.env.events().all().filter_by_contract(&contract).events();
+    let before_all = t.env.events().all().filter_by_contract(&contract);
+    let before = before_all.events();
 
     t.client.refund_pending_for_vasp(&t.vasp_b, &0, &2);
 
@@ -4992,6 +4993,7 @@ fn reclaim_expired_emits_pay_recl() {
         [PaymentReclaimed {
             id,
             amount: 5_000,
+            reason: s(&t.env, "expired"),
         }
         .to_xdr(&t.env, &t.client.address)]
     );

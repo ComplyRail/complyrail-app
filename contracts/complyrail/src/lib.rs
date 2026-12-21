@@ -125,7 +125,7 @@ pub enum Error {
     /// `accept_admin` or `cancel_admin_proposal` was called with no proposal pending.
     NoPendingAdmin = 37,
     /// The pending admin proposal's TTL has elapsed; propose again.
-    AdminProposalExpired = 39,
+    AdminProposalExpired = 41,
     SameVasp = 13,
     InvalidThreshold = 14,
     /// A revoked VASP is terminal and cannot change status again.
