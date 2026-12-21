@@ -220,6 +220,59 @@ export function usePayments() {
   }
 }
 
+/** Pending payments in submission order, loaded one page at a time via `loadMore`. */
+export function usePendingPayments() {
+  const [payments, setPayments] = useState<PaymentRecord[]>([])
+  const [nextStart, setNextStart] = useState(0)
+  const [hasMore, setHasMore] = useState(false)
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<string | null>(null)
+  const [loadingMore, setLoadingMore] = useState(false)
+  const [moreError, setMoreError] = useState<string | null>(null)
+  const [tick, setTick] = useState(0)
+
+  useEffect(() => subscribeToQuery(PAYMENTS_QUERY_KEY, () => setTick(t => t + 1)), [])
+
+  useEffect(() => {
+    let cancelled = false
+    if (!isContractConfigured) {
+      setLoading(false)
+      return
+    }
+    setLoading(true)
+    setError(null)
+    api.listPendingPaymentsPage(0)
+      .then(page => {
+        if (cancelled) return
+        setPayments(page.payments)
+        setNextStart(page.nextStart)
+        setHasMore(page.hasMore)
+      })
+      .catch(e => !cancelled && setError(e instanceof Error ? e.message : String(e)))
+      .finally(() => !cancelled && setLoading(false))
+    return () => { cancelled = true }
+  }, [tick])
+
+  const loadMore = useCallback(async () => {
+    setLoadingMore(true)
+    setMoreError(null)
+    try {
+      const page = await api.listPendingPaymentsPage(nextStart)
+      setPayments(prev => [...prev, ...page.payments])
+      setNextStart(page.nextStart)
+      setHasMore(page.hasMore)
+    } catch (e) {
+      setMoreError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setLoadingMore(false)
+    }
+  }, [nextStart])
+
+  const reload = useCallback(() => setTick(t => t + 1), [])
+
+  return { payments, hasMore, loadMore, loadingMore, moreError, loading, error, reload }
+}
+
 export function usePayment(paymentId: string) {
   const q = useContractQuery<PaymentRecord | null>(
     () => api.getPayment(paymentId),

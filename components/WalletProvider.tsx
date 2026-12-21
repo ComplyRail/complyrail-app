@@ -31,12 +31,11 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
 
   const loadKit = useCallback(async (): Promise<Kit> => {
     if (kitRef.current) return kitRef.current
-    const [{ StellarWalletsKit }, { defaultModules }, { Networks }] = await Promise.all([
+    const [{ StellarWalletsKit }, { defaultModules }] = await Promise.all([
       import('@creit.tech/stellar-wallets-kit/sdk'),
       import('@creit.tech/stellar-wallets-kit/modules/utils'),
-      import('@creit.tech/stellar-wallets-kit/types'),
     ])
-    StellarWalletsKit.init({ modules: defaultModules(), network: Networks.TESTNET })
+    StellarWalletsKit.init({ modules: defaultModules(), network: config.networkPassphrase })
     kitRef.current = StellarWalletsKit
     return StellarWalletsKit
   }, [])
