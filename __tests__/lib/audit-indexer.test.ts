@@ -66,4 +66,19 @@ describe('indexAuditEventBatch cursor checkpoints', () => {
     )
     expect(store.getCursor).not.toHaveBeenCalled()
   })
+
+  it('propagates an RPC retention error without advancing or clearing its checkpoint', async () => {
+    const checkpoint: AuditIndexerCursor = { lastLedger: 12_345, rpcCursor: null }
+    const store = {
+      getCursor: vi.fn(async () => checkpoint),
+      savePage: vi.fn(),
+    }
+    const retentionError = new Error('ledger 12346 is outside the RPC retention window')
+    const server = { getEvents: vi.fn().mockRejectedValue(retentionError) }
+
+    await expect(indexAuditEventBatch(server as never, 'CONTRACT', 30_000, store)).rejects.toBe(retentionError)
+    expect(server.getEvents).toHaveBeenCalledWith(expect.objectContaining({ startLedger: 12_346 }))
+    expect(store.savePage).not.toHaveBeenCalled()
+    expect(checkpoint).toEqual({ lastLedger: 12_345, rpcCursor: null })
+  })
 })
