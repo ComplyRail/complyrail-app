@@ -167,6 +167,10 @@ acknowledged_at: Option<u64>;
  */
 attestation_hash: Option<Buffer>;
   attested_at: Option<u64>;
+  /**
+ * Set when the originator amends the attestation after a query.
+ */
+amended_at: Option<u64>;
   beneficiary: string;
   created_at: u64;
   /**
@@ -182,6 +186,10 @@ external_ref: Option<Buffer>;
   from_vasp: string;
   id: u64;
   ivms_version: Option<string>;
+  /**
+ * Set when `to_vasp` raises a query on the payment.
+ */
+queried_at: Option<u64>;
   requires_attestation: boolean;
   resolved_at: Option<u64>;
   /**

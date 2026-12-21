@@ -152,7 +152,13 @@ pub enum Error {
     /// The originating VASP already has the maximum number of held payments open.
     OpenLimitReached = 30,
     InvalidLimit = 31,
+    /// The payment has used up its allowed query/amend cycles.
+    QueryLimitReached = 39,
 }
+
+/// Default cap on query/amend cycles a single payment may go through.
+/// Admin can change it with `set_max_query_cycles`.
+pub const DEFAULT_MAX_QUERY_CYCLES: u32 = 5;
 
 /// Upper bound on the reason attached to a status change, in bytes.
 pub const MAX_REASON_LEN: u32 = 256;
@@ -222,6 +228,10 @@ pub struct Payment {
     pub attested_at: Option<u64>,
     /// Set when `to_vasp` confirms it has checked the IVMS101 payload.
     pub acknowledged_at: Option<u64>,
+    /// Set when `to_vasp` raises a query on the payment.
+    pub queried_at: Option<u64>,
+    /// Set when the originator amends the attestation after a query.
+    pub amended_at: Option<u64>,
     pub created_at: u64,
     /// Ledger sequence at submission, for ordering events against the ledger.
     pub created_ledger: u32,
@@ -271,6 +281,10 @@ enum DataKey {
     MinAmount(Address),
     /// Per-(originator, asset) sum of currently held (pending) amounts.
     Exposure(Address, Address),
+    /// Admin-set cap on query/amend cycles per payment.
+    MaxQueryCycles,
+    /// Number of query/amend cycles a payment has used.
+    QueryCount(u64),
 }
 
 /// One configured threshold rule, as stored in the threshold index.
@@ -1653,6 +1667,8 @@ impl ComplyRail {
             ivms_version: None,
             attested_at: None,
             acknowledged_at: None,
+            queried_at: None,
+            amended_at: None,
             created_at: now,
             created_ledger: env.ledger().sequence(),
             expires_at: now.checked_add(ttl).ok_or(Error::ExpiryOverflow)?,
@@ -1764,6 +1780,7 @@ impl ComplyRail {
         p.attestation_hash = Some(attestation_hash.clone());
         p.ivms_version = Some(ivms_version.clone());
         p.attested_at = Some(now);
+        p.amended_at = Some(now);
         save_payment(&env, &p);
         AttestationAmended {
             id: payment_id,
@@ -1867,6 +1884,7 @@ impl ComplyRail {
             return Err(Error::AlreadyAcknowledged);
         }
         p.status = PaymentStatus::Queried;
+        p.queried_at = Some(env.ledger().timestamp());
         save_payment(&env, &p);
         PaymentQueried {
             id: payment_id,
@@ -1967,7 +1985,7 @@ impl ComplyRail {
         start_id: u64,
         limit: u64,
     ) -> Result<u64, Error> {
-        require_admin(&env)?;
+        let admin_addr = require_admin(&env)?;
         if limit > MAX_REFUND_BATCH {
             return Err(Error::BatchTooLarge);
         }
@@ -1997,7 +2015,7 @@ impl ComplyRail {
                         reason: String::from_str(&env, "receiver_inactive"),
                         evidence_hash: None,
                         resolved_ledger: env.ledger().sequence(),
-                                by: admin(&env)?,
+                                by: admin_addr.clone(),
         }
                     .publish(&env);
                 }
@@ -2065,6 +2083,42 @@ impl ComplyRail {
             .get(&DataKey::PendingPayments)
             .unwrap_or_else(|| Vec::new(&env));
         page_of(&env, &ids, start, limit)
+    }
+
+    /// Held payments that are expired and still open (`Pending` or `Queried`),
+    /// in submission order. Lets reclaim keepers page through what they can
+    /// reclaim. Paged like `list_pending`: at most `min(limit, MAX_PAGE_SIZE)`
+    /// ids starting at offset `start`; an out-of-range `start` is empty.
+    pub fn list_expired_unresolved(env: Env, start: u32, limit: u32) -> Vec<u64> {
+        let ids: Vec<u64> = env
+            .storage()
+            .persistent()
+            .get(&DataKey::PendingPayments)
+            .unwrap_or_else(|| Vec::new(&env));
+        let now = env.ledger().timestamp();
+        let mut out = Vec::new(&env);
+        let mut matched: u32 = 0;
+        let want = limit.min(MAX_PAGE_SIZE);
+        for id in ids.iter() {
+            if matched >= start.saturating_add(want) {
+                break;
+            }
+            let Ok(p) = load_payment(&env, id) else {
+                continue;
+            };
+            let open = matches!(
+                p.status,
+                PaymentStatus::Pending | PaymentStatus::Queried
+            );
+            if !open || now < p.expires_at {
+                continue;
+            }
+            if matched >= start {
+                out.push_back(id);
+            }
+            matched += 1;
+        }
+        out
     }
 
     /// Number of payments ever submitted (ids are `0..payment_count`).
