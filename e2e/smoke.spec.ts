@@ -83,3 +83,17 @@ test('timestamps identify the time zone and expiry details show UTC ledger time'
   await expect(page.getByText(/\b(?:UTC|GMT|[A-Z]{2,5}[+-]?\d*)\b/).first()).toBeVisible()
   await expect(page.getByText(/UTC.*(?:browser|local)|(?:browser|local).*UTC/i).first()).toBeVisible()
 })
+
+test('admin proposal requires confirmation and retyping the destination suffix', async ({ page }) => {
+  await page.goto('/admin/')
+  await page.getByLabel('New admin address').fill('G' + 'A'.repeat(55))
+  await page.getByRole('button', { name: /propose/i }).click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog).toBeVisible()
+  const confirm = dialog.getByRole('button', { name: /confirm/i })
+  await expect(confirm).toBeDisabled()
+  await dialog.getByLabel(/last six characters/i).fill('AAAAAA')
+  await expect(confirm).toBeEnabled()
+  await dialog.getByRole('button', { name: /cancel/i }).click()
+  await expect(dialog).toBeHidden()
+})
