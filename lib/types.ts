@@ -13,8 +13,10 @@ export enum VaspStatus {
 
 export enum PaymentStatus {
   Pending = 'pending',
+  Queried = 'queried',
   Released = 'released',
   Rejected = 'rejected',
+  Cancelled = 'cancelled',
   Reclaimed = 'reclaimed',
 }
 
@@ -49,6 +51,8 @@ export interface PaymentRecord {
   queriedAt?: number
   /** Set when the originator amended the attestation. */
   amendedAt?: number
+  /** Set when the beneficiary VASP confirms it checked the IVMS101 payload. */
+  acknowledgedAt?: number
   createdAt: number
   /** ledger sequence at submission */
   createdLedger: number
@@ -72,9 +76,11 @@ export type AuditEventType =
   | 'pay_sub'
   | 'att_sub'
   | 'att_amd'
+  | 'att_ack'
   | 'pay_rel'
   | 'pay_rej'
   | 'pay_canc'
+  | 'pay_qry'
   | 'pay_recl'
 
 export interface AuditEvent {

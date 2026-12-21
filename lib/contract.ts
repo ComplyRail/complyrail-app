@@ -49,6 +49,7 @@ export interface RawPayment {
   attested_at?: bigint | null
   queried_at?: bigint | null
   amended_at?: bigint | null
+  acknowledged_at?: bigint | null
   created_at: bigint
   created_ledger: number
   expires_at: bigint
@@ -86,6 +87,7 @@ export function mapPayment(r: RawPayment): PaymentRecord {
     attestedAt: optNum(r.attested_at),
     queriedAt: optNum(r.queried_at),
     amendedAt: optNum(r.amended_at),
+    acknowledgedAt: optNum(r.acknowledged_at),
     createdAt: Number(r.created_at),
     createdLedger: Number(r.created_ledger),
     expiresAt: Number(r.expires_at),
@@ -127,9 +129,11 @@ const EVENT_LABELS: Record<AuditEventType, string> = {
   pay_sub: 'Payment submitted',
   att_sub: 'Attestation submitted',
   att_amd: 'Attestation amended',
+  att_ack: 'Attestation acknowledged',
   pay_rel: 'Payment released',
   pay_rej: 'Payment rejected',
   pay_canc: 'Payment cancelled',
+  pay_qry: 'Payment queried',
   pay_recl: 'Payment reclaimed',
 }
 
@@ -713,6 +717,19 @@ export function submitAttestation(signer: Signer, paymentId: string, hashHex: st
   )
 }
 
+/** Originating VASP replaces the attestation of a held payment; returns it to Pending. */
+export function amendAttestation(signer: Signer, paymentId: string, hashHex: string, ivmsVersion: string) {
+  return write(signer, 'amend_attestation', {
+    payment_id: BigInt(paymentId),
+    attestation_hash: Buffer.from(hexToBytes(hashHex)),
+    ivms_version: ivmsVersion,
+  })
+}
+
+export function acknowledgeAttestation(signer: Signer, paymentId: string) {
+  return write(signer, 'acknowledge_attestation', { payment_id: BigInt(paymentId) })
+}
+
 export function releasePayment(signer: Signer, paymentId: string) {
   return write(signer, c => c.release_payment({ payment_id: BigInt(paymentId), caller: signer.publicKey }))
 }
@@ -726,6 +743,15 @@ export function rejectPayment(signer: Signer, paymentId: string, reason: string,
       evidence_hash: evidenceHashHex ? Buffer.from(hexToBytes(evidenceHashHex)) : undefined,
     }),
   )
+}
+
+export function queryPayment(signer: Signer, paymentId: string, reason: string) {
+  return write(signer, 'query_payment', { payment_id: BigInt(paymentId), reason })
+}
+
+/** Originating VASP withdraws a held payment before any attestation was submitted. */
+export function cancelPayment(signer: Signer, paymentId: string) {
+  return write(signer, 'cancel_payment', { payment_id: BigInt(paymentId) })
 }
 
 export function reclaimExpired(signer: Signer, paymentId: string) {

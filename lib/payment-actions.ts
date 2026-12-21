@@ -12,7 +12,16 @@ import { PaymentStatus, type PaymentRecord } from './types'
 export type BlockReason = string | null
 
 export interface PaymentActionState {
-  payment: Pick<PaymentRecord, 'status' | 'expiresAt' | 'toVasp' | 'requiresAttestation' | 'attestationHash'>
+  payment: Pick<
+    PaymentRecord,
+    | 'status'
+    | 'expiresAt'
+    | 'fromVasp'
+    | 'toVasp'
+    | 'requiresAttestation'
+    | 'attestationHash'
+    | 'acknowledgedAt'
+  >
   /** Connected wallet, if any. */
   address?: string
   /** Current on-chain admin. */
@@ -49,6 +58,29 @@ export function reclaimInactiveBlockReason(state: PaymentActionState): BlockReas
   if (!address) return 'Connect your wallet to reclaim this payment.'
   if (address !== payment.fromVasp) return 'Only the originating VASP can reclaim this payment.'
   if (receivingVaspActive) return CONTRACT_ERRORS[22]
+    return null
+}
+
+/**
+ * The originating VASP can withdraw a payment only while it is still Pending
+ * or Queried, and no attestation has been submitted (contract `cancel_payment`).
+ */
+export function cancelBlockReason(state: PaymentActionState): BlockReason {
+  const { payment, address } = state
+  if (payment.status !== PaymentStatus.Pending && payment.status !== PaymentStatus.Queried) return CONTRACT_ERRORS[8]
+  if (!address) return 'Connect your wallet to withdraw this payment.'
+  if (address !== payment.fromVasp) return 'Only the originating VASP can withdraw this payment.'
+  if (payment.attestationHash) return CONTRACT_ERRORS[28]
+  return null
+}
+
+export function queryBlockReason(state: PaymentActionState, reason: string): BlockReason {
+  const { payment, address } = state
+  if (payment.status !== PaymentStatus.Pending) return CONTRACT_ERRORS[8]
+  if (!address) return 'Connect your wallet to query this payment.'
+  if (address !== payment.toVasp) return CONTRACT_ERRORS[11]
+  if (!reason.trim()) return 'Enter a reason before querying this payment.'
+  if (lengthError('Reason', reason, FIELD_LIMITS.reason)) return CONTRACT_ERRORS[17]
   return null
 }
 
