@@ -66,4 +66,25 @@ describe('indexAuditEventBatch cursor checkpoints', () => {
     )
     expect(store.getCursor).not.toHaveBeenCalled()
   })
+
+  it('continues after a short page when the RPC supplies a pagination cursor', async () => {
+    let cursor: AuditIndexerCursor = { lastLedger: 0, rpcCursor: null }
+    const store = {
+      getCursor: vi.fn(async () => cursor),
+      savePage: vi.fn(async (_contractId: string, _events: unknown[], next: AuditIndexerCursor) => {
+        cursor = next
+      }),
+    }
+    const { server, requests } = fakeServer([
+      { events: [rpcEvent('short-first', 190_000)], cursor: 'more-events' },
+      { events: [rpcEvent('short-second', 190_001)], cursor: 'finished' },
+      { events: [], cursor: 'end-of-range' },
+    ])
+
+    const result = await indexAuditEventBatch(server, 'CONTRACT', 200_000, store)
+
+    expect(result).toMatchObject({ processedPages: 3, caughtUp: true, lastLedger: 200_000 })
+    expect(requests.map(request => request.cursor)).toEqual([undefined, 'more-events', 'finished'])
+    expect(store.savePage).toHaveBeenCalledTimes(3)
+  })
 })
