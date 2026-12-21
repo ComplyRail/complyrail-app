@@ -19,7 +19,7 @@ Every value below can be read by anyone without authorization.
 | **Beneficiary (end-user) address** | `get_payment` (storage) | `Payment.beneficiary` |
 | Asset contract address | `get_payment`, `pay_sub` / `thr_set` events | `Payment.asset` |
 | Amount | `get_payment`, `pay_sub` / `pay_rel` events | `Payment.amount` |
-| Payment status and timestamps | `get_payment` | `status`, `created_at`, `expires_at`, `attested_at`, `resolved_at` |
+| Payment status and timestamps | `get_payment` | `status`, `created_at`, `expires_at`, `attested_at`, `queried_at`, `amended_at`, `resolved_at` |
 | Whether attestation is required | `get_payment`, `pay_sub` event | `requires_attestation` |
 | IVMS101 payload hash | `get_payment`, `att_sub` event | `attestation_hash` |
 | IVMS101 version string | `get_payment`, `att_sub` event | `ivms_version` |

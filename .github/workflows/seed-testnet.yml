@@ -4,8 +4,11 @@ name: Seed testnet demo data
 # registers two demo VASPs, sets thresholds and submits four payments
 # (instant settle, attest + release, reject, pending).
 #
-# One-time setup: Settings -> Secrets and variables -> Actions ->
-# New repository secret named TESTNET_ADMIN_SECRET = the admin's S... key.
+# One-time setup: Settings -> Environments -> New environment named
+# "testnet-seed" with required reviewers, then add an environment secret
+# named TESTNET_ADMIN_SECRET = the admin's S... key.
+#
+# Only runs from main, and only after a reviewer approves the run.
 
 on:
   workflow_dispatch:
@@ -15,7 +18,9 @@ permissions:
 
 jobs:
   seed:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    environment: testnet-seed
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

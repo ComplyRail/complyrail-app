@@ -11,6 +11,7 @@ function state(overrides: Partial<PaymentActionState> = {}): PaymentActionState 
   return {
     payment: {
       status: PaymentStatus.Pending,
+      fromVasp: 'GORIGINATORVASP0000000000000000000000000000000000000000',
       toVasp: TO_VASP,
       expiresAt: 1_000,
       requiresAttestation: false,

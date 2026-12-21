@@ -11,11 +11,14 @@ import { useWallet } from '@/components/WalletProvider'
 import { assetSymbol } from '@/lib/config'
 import { formatAddress, fromUnits } from '@/lib/format'
 import { CONTRACT_ERRORS } from '@/lib/errors'
-import { rejectBlockReason, releaseBlockReason } from '@/lib/payment-actions'
+import { cancelBlockReason, queryBlockReason, reclaimInactiveBlockReason, rejectBlockReason, releaseBlockReason } from '@/lib/payment-actions'
 import {
   buildIvmsPayload,
+  cancelPayment,
   canonicalJson,
+  queryPayment,
   reclaimExpired,
+  reclaimInactive,
   rejectPayment,
   releasePayment,
   sha256Hex,
@@ -57,6 +60,7 @@ export function PaymentDetail({ id }: { id: string }) {
   const [envelope, setEnvelope] = useState<string | null>(null)
   const [sealError, setSealError] = useState<string | null>(null)
   const [reason, setReason] = useState('')
+  const [queryReason, setQueryReason] = useState('')
   const [received, setReceived] = useState('')
   const [receivedCheck, setReceivedCheck] = useState<PayloadCheck | null>(null)
   const [overrideRelease, setOverrideRelease] = useState(false)
@@ -110,6 +114,12 @@ export function PaymentDetail({ id }: { id: string }) {
   }
   const releaseReason = releaseBlockReason(actionState)
   const rejectReason = rejectBlockReason(actionState, reason)
+  const reclaimInactiveReason = reclaimInactiveBlockReason(actionState)
+  const queryReasonError = queryBlockReason(actionState, queryReason)
+  const isBeneficiary = !!address && address === payment.toVasp
+  const openQuery = [...auditEvents]
+    .reverse()
+    .find(e => e.type === 'pay_qry' && e.subject === payment.id)
 
   // Reasons are shown next to disabled controls rather than replacing them, so
   // the user can tell a permission problem from a missing attestation and from
@@ -217,6 +227,8 @@ export function PaymentDetail({ id }: { id: string }) {
             </Row>
           )}
           {payment.attestedAt && <Row label="Submitted">{new Date(payment.attestedAt * 1000).toLocaleString()}</Row>}
+          {payment.queriedAt && <Row label="Queried">{new Date(payment.queriedAt * 1000).toLocaleString()}</Row>}
+          {payment.amendedAt && <Row label="Amended">{new Date(payment.amendedAt * 1000).toLocaleString()}</Row>}
         </Card>
       )}
 
@@ -343,6 +355,18 @@ export function PaymentDetail({ id }: { id: string }) {
             Reclaim expired payment
           </button>
           {!expired && blockedReason('reclaim-reason', `Reclaim unavailable: ${CONTRACT_ERRORS[12]}`)}
+        </div>
+      )}
+
+      {pending && isOriginator && (
+        <div className="mt-4 space-y-1">
+          <button disabled={tx.pending || !!reclaimInactiveReason}
+            onClick={() => act('Funds reclaimed', s => reclaimInactive(s, payment.id))}
+            aria-describedby={reclaimInactiveReason ? 'reclaim-inactive-reason' : undefined}
+            className="w-full px-4 py-3 rounded bg-muted hover:bg-muted/80 font-medium disabled:opacity-50">
+            Reclaim from inactive VASP
+          </button>
+          {reclaimInactiveReason && blockedReason('reclaim-inactive-reason', `Reclaim unavailable: ${reclaimInactiveReason}`)}
         </div>
       )}
     </Shell>

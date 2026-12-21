@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react'
 import { useRouter } from 'next/navigation'
-import { useLedgerClock, useRole, useVasps } from '@/lib/hooks'
+import { useAssetAllowlist, useLedgerClock, useMinAmount, useRole, useVasps } from '@/lib/hooks'
 import { TxStatus, useTx } from '@/components/Notice'
 import { useWallet } from '@/components/WalletProvider'
 import { ASSETS, assetSymbol } from '@/lib/config'
@@ -90,6 +90,9 @@ export default function NewPaymentPage() {
   // preview has to look it up the same way rather than assuming a flat limit.
   const { vasp: originVasp } = useVasp(address ?? '')
   const { threshold, loading: thresholdLoading } = useThreshold(form.asset, originVasp?.jurisdiction)
+  const { allowed: assetAllowed } = useAssetAllowlist()
+  const selectedAssetAllowed = assetAllowed[form.asset] ?? null
+  const { minAmount, loading: minAmountLoading } = useMinAmount(form.asset)
 
   // When connected address changes, restore draft for that wallet if present
   useEffect(() => {
@@ -126,6 +129,7 @@ export default function NewPaymentPage() {
     }
   })()
   const overBalance = parsedAmount !== null && exceedsBalance(parsedAmount, balance)
+  const belowMinimum = parsedAmount !== null && minAmount !== null && parsedAmount < minAmount
 
   // Mirrors `submit_payment`: amount >= threshold needs an attestation, and a
   // missing rule reads as 0, so the preview fails closed like the contract does.
@@ -168,6 +172,9 @@ export default function NewPaymentPage() {
       return setFormError(err instanceof Error ? err.message : 'Invalid amount')
     }
     if (amount <= 0n) return setFormError('Amount must be greater than zero')
+    if (minAmount !== null && amount < minAmount) {
+      return setFormError(`Amount must be at least ${fromUnits(minAmount)} ${assetSymbol(form.asset)}`)
+    }
     if (exceedsBalance(amount, balance)) return setFormError('Amount is more than your wallet balance')
     try {
       externalRefArg(form.externalRef)
@@ -230,8 +237,21 @@ export default function NewPaymentPage() {
           <div className="grid grid-cols-3 gap-4">
             <Field label="Asset">
               <select name="asset" value={form.asset} onChange={onChange} className={inputCls}>
-                {ASSETS.map(a => <option key={a.contractId} value={a.contractId}>{a.symbol}</option>)}
+                {ASSETS.map(a => {
+                  const allowed = assetAllowed[a.contractId] ?? null
+                  const suffix = allowed === true ? ' (allowed)' : allowed === false ? ' (not allowed)' : ''
+                  return (
+                    <option key={a.contractId} value={a.contractId} disabled={allowed === false}>
+                      {a.symbol}{suffix}
+                    </option>
+                  )
+                })}
               </select>
+              {selectedAssetAllowed === false && (
+                <p role="alert" className="mt-2 text-sm text-red-600">
+                  This asset is not on the contract allowlist, so payments in it will be rejected.
+                </p>
+              )}
             </Field>
             <div className="col-span-2">
               <Field label="Amount">
@@ -268,7 +288,7 @@ export default function NewPaymentPage() {
           {formError && <p className="text-sm text-red-600">{formError}</p>}
           <TxStatus {...tx} />
 
-          <button type="submit" disabled={tx.pending || overBalance}
+          <button type="submit" disabled={tx.pending || overBalance || selectedAssetAllowed === false}
             className="w-full px-4 py-3 rounded bg-primary text-primary-foreground hover:opacity-90 disabled:opacity-50 font-medium">
             {tx.pending ? 'Submitting…' : address ? 'Sign & submit payment' : 'Connect wallet to submit'}
           </button>

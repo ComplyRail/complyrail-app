@@ -6,9 +6,9 @@ import deployment from '../../contracts/deployments/testnet.json'
 import { ExplorerLink, TxStatus, useTx } from '@/components/Notice'
 import { CopyableValue } from '@/components/CopyableValue'
 import { useWallet } from '@/components/WalletProvider'
-import { useAdmin, usePayments, usePendingAdmin, useVasps } from '@/lib/hooks'
-import { config, isContractConfigured } from '@/lib/config'
-import { acceptAdmin, cancelAdminProposal, proposeAdmin } from '@/lib/contract'
+import { useAdmin, useAssetAllowlist, usePayments, usePendingAdmin, useVasps } from '@/lib/hooks'
+import { ASSETS, config, isContractConfigured } from '@/lib/config'
+import { acceptAdmin, cancelAdminProposal, proposeAdmin, setAssetAllowed } from '@/lib/contract'
 import { formatAddress, truncateIdentifier } from '@/lib/format'
 
 const STELLAR_ADDRESS = /^G[A-Z2-7]{55}$/
@@ -77,6 +77,8 @@ export default function ContractPage() {
 
         {isContractConfigured && <TransferAdminCard admin={admin} onAdminChanged={reloadAdmin} />}
 
+        {isContractConfigured && <AssetAllowlistCard admin={admin} />}
+
         <div className="bg-card border border-border rounded-lg p-6 text-sm space-y-2">
           <h2 className="text-lg font-semibold">Admin tasks</h2>
           <p className="text-muted-foreground">Connect the admin wallet, then:</p>
@@ -87,6 +89,53 @@ export default function ContractPage() {
           </ul>
         </div>
       </div>
+    </div>
+  )
+}
+
+/**
+ * Asset allowlist: reads `is_asset_allowed` for each configured asset and lets
+ * the admin toggle it with `set_asset_allowed`.
+ */
+function AssetAllowlistCard({ admin }: { admin: string | null }) {
+  const { address } = useWallet()
+  const { allowed, loading, reload } = useAssetAllowlist()
+  const tx = useTx()
+  const isAdmin = !!address && address === admin
+
+  const toggle = async (asset: string, symbol: string, next: boolean) => {
+    const ok = await tx.run(`${symbol} ${next ? 'allowed' : 'disallowed'}`, s =>
+      setAssetAllowed(s, asset, next).then(() => true),
+    )
+    if (ok) reload()
+  }
+
+  return (
+    <div className="bg-card border border-border rounded-lg p-6 text-sm space-y-3">
+      <h2 className="text-lg font-semibold">Asset allowlist</h2>
+      <p className="text-muted-foreground">
+        Payments in assets that are not allowed are rejected by the contract.
+      </p>
+      <div className="space-y-2">
+        {ASSETS.map(a => {
+          const status = allowed[a.contractId] ?? null
+          return (
+            <div key={a.contractId} className="flex items-center justify-between gap-4">
+              <span className="font-medium">{a.symbol}</span>
+              <span className={status === true ? 'text-green-700' : status === false ? 'text-red-600' : 'text-muted-foreground'}>
+                {loading || status === null ? 'Checking…' : status ? 'Allowed' : 'Not allowed'}
+              </span>
+              {isAdmin && status !== null && (
+                <button onClick={() => toggle(a.contractId, a.symbol, !status)} disabled={tx.pending}
+                  className="px-3 py-1 rounded border border-border hover:bg-muted disabled:opacity-50">
+                  {status ? 'Disallow' : 'Allow'}
+                </button>
+              )}
+            </div>
+          )
+        })}
+      </div>
+      <TxStatus {...tx} />
     </div>
   )
 }

@@ -20,6 +20,8 @@ jobs:
       - run: npm ci --legacy-peer-deps
       - run: npm run type-check
       - run: npm run lint
+      - name: Audit production dependencies
+        run: npm audit --omit=dev --audit-level=high
 
   test:
     runs-on: ubuntu-latest

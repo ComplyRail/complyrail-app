@@ -89,11 +89,29 @@ export function hexToBytes(hex: string): Uint8Array {
 /** VASP encryption keys are 32 bytes, written as 64 hex characters. */
 export const VASP_KEY_HEX_LENGTH = 64
 
+/**
+ * X25519 low-order points (order 1, 2, 4 and 8), including the all-zero key.
+ * Encrypting to any of them yields an all-zero shared secret, so they are
+ * rejected by the contract and must be rejected here too.
+ */
+const LOW_ORDER_X25519_HEX = [
+  '00'.repeat(32),
+  '01' + '00'.repeat(31),
+  'e0eb7a7c3b41b8ae1656e3faf19fc46ada098deb9c32b1fd866205165f49b800',
+  '5f9c95bca3508c24b1d0b1559c83ef5b04445cc4581c8e86d8224eddd09f1157',
+  'ec' + 'ff'.repeat(30) + '7f',
+  'ed' + 'ff'.repeat(30) + '7f',
+  'ee' + 'ff'.repeat(30) + '7f',
+]
+
 /** Returns a user-facing error for a malformed VASP key, or null when it is valid. */
 export function vaspKeyError(hex: string): string | null {
   if (!hex) return 'Encryption key is required'
   if (hex.length !== VASP_KEY_HEX_LENGTH || !/^[0-9a-fA-F]+$/.test(hex)) {
     return `Encryption key must be 32 bytes as ${VASP_KEY_HEX_LENGTH} hex characters (got ${hex.length})`
+  }
+  if (LOW_ORDER_X25519_HEX.includes(hex.toLowerCase())) {
+    return 'Encryption key is an all-zero or low-order X25519 point; choose a different key'
   }
   return null
 }

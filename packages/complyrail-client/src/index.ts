@@ -33,6 +33,13 @@ if (typeof window !== "undefined") {
 
 
 
+export const networks = {
+  testnet: {
+    networkPassphrase: "Test SDF Network ; September 2015",
+    contractId: "CA5T254NPONJHMOA6UWKRPKW2UI3IUOQ6TWUQGP2NFPLAZWOSCVYXS5Q",
+  },
+} as const;
+
 export const Errors = {
   /**
    * Retired (code 1 is reserved and must never be reused). Setup moved to
@@ -167,6 +174,10 @@ acknowledged_at: Option<u64>;
  */
 attestation_hash: Option<Buffer>;
   attested_at: Option<u64>;
+  /**
+ * Set when the originator amends the attestation after a query.
+ */
+amended_at: Option<u64>;
   beneficiary: string;
   created_at: u64;
   /**
@@ -182,6 +193,10 @@ external_ref: Option<Buffer>;
   from_vasp: string;
   id: u64;
   ivms_version: Option<string>;
+  /**
+ * Set when `to_vasp` raises a query on the payment.
+ */
+queried_at: Option<u64>;
   requires_attestation: boolean;
   resolved_at: Option<u64>;
   /**
@@ -249,6 +264,12 @@ export interface Client {
    * Construct and simulate a admin transaction. Returns an `AssembledTransaction` object which will have a `result` field containing the result of the simulation. If this transaction changes contract state, you will need to call `signAndSend()` on the returned object.
    */
   admin: (options?: MethodOptions) => Promise<AssembledTransaction<Result<string>>>
+
+  /**
+   * Construct and simulate a version transaction. Returns an `AssembledTransaction` object which will have a `result` field containing the result of the simulation. If this transaction changes contract state, you will need to call `signAndSend()` on the returned object.
+   * Semver of the deployed contract build, e.g. `"0.1.0"`.
+   */
+  version: (options?: MethodOptions) => Promise<AssembledTransaction<string>>
 
   /**
    * Construct and simulate a get_vasp transaction. Returns an `AssembledTransaction` object which will have a `result` field containing the result of the simulation. If this transaction changes contract state, you will need to call `signAndSend()` on the returned object.

@@ -160,6 +160,30 @@ export function useAssets(): { assets: AssetOption[]; loading: boolean } {
   return { assets, loading }
 }
 
+/**
+ * On-chain allowlist status (`is_asset_allowed`) for every configured asset.
+ * `allowed` is null while loading or when the read failed.
+ */
+export function useAssetAllowlist(): { allowed: Record<string, boolean | null>; loading: boolean; reload: () => void } {
+  const q = useContractQuery<Record<string, boolean | null>>(
+    async () => {
+      const entries = await Promise.all(
+        ASSETS.map(async a => {
+          try {
+            return [a.contractId, await api.isAssetAllowed(a.contractId)] as const
+          } catch {
+            return [a.contractId, null] as const
+          }
+        }),
+      )
+      return Object.fromEntries(entries)
+    },
+    {},
+    'asset-allowlist',
+  )
+  return { allowed: q.data, loading: q.loading, reload: q.reload }
+}
+
 export function useVasps() {
   const q = useContractQuery<VaspEntry[]>(api.listVasps, [], 'vasps')
   return { vasps: q.data, loading: q.loading, error: q.error, reload: q.reload }
@@ -171,7 +195,7 @@ export function useVasp(address: string) {
     null,
     `vasp:${address}`,
   )
-  return { vasp: q.data, loading: q.loading, error: q.error }
+  return { vasp: q.data, loading: q.loading, error: q.error, reload: q.reload }
 }
 
 const EMPTY_PAGE: PaymentPage = { payments: [], nextCursor: 0, total: 0 }
@@ -220,6 +244,59 @@ export function usePayments() {
   }
 }
 
+/** Pending payments in submission order, loaded one page at a time via `loadMore`. */
+export function usePendingPayments() {
+  const [payments, setPayments] = useState<PaymentRecord[]>([])
+  const [nextStart, setNextStart] = useState(0)
+  const [hasMore, setHasMore] = useState(false)
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<string | null>(null)
+  const [loadingMore, setLoadingMore] = useState(false)
+  const [moreError, setMoreError] = useState<string | null>(null)
+  const [tick, setTick] = useState(0)
+
+  useEffect(() => subscribeToQuery(PAYMENTS_QUERY_KEY, () => setTick(t => t + 1)), [])
+
+  useEffect(() => {
+    let cancelled = false
+    if (!isContractConfigured) {
+      setLoading(false)
+      return
+    }
+    setLoading(true)
+    setError(null)
+    api.listPendingPaymentsPage(0)
+      .then(page => {
+        if (cancelled) return
+        setPayments(page.payments)
+        setNextStart(page.nextStart)
+        setHasMore(page.hasMore)
+      })
+      .catch(e => !cancelled && setError(e instanceof Error ? e.message : String(e)))
+      .finally(() => !cancelled && setLoading(false))
+    return () => { cancelled = true }
+  }, [tick])
+
+  const loadMore = useCallback(async () => {
+    setLoadingMore(true)
+    setMoreError(null)
+    try {
+      const page = await api.listPendingPaymentsPage(nextStart)
+      setPayments(prev => [...prev, ...page.payments])
+      setNextStart(page.nextStart)
+      setHasMore(page.hasMore)
+    } catch (e) {
+      setMoreError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setLoadingMore(false)
+    }
+  }, [nextStart])
+
+  const reload = useCallback(() => setTick(t => t + 1), [])
+
+  return { payments, hasMore, loadMore, loadingMore, moreError, loading, error, reload }
+}
+
 export function usePayment(paymentId: string) {
   const q = useContractQuery<PaymentRecord | null>(
     () => api.getPayment(paymentId),
@@ -244,6 +321,18 @@ export function useThreshold(asset: string, jurisdiction?: string) {
     ready,
   )
   return { threshold: q.data, loading: q.loading, error: q.error }
+}
+
+/** Minimum payment amount for one asset; `null` until it is known. */
+export function useMinAmount(asset: string) {
+  const ready = !!asset
+  const q = useContractQuery<bigint | null>(
+    () => (ready ? api.getMinAmount(asset) : Promise.resolve(null)),
+    null,
+    `min-amount:${asset}`,
+    ready,
+  )
+  return { minAmount: q.data, loading: q.loading, error: q.error }
 }
 
 export function useAuditEvents() {
@@ -285,6 +374,12 @@ export function useThresholdAdmin(address?: string) {
 export function useAdmin() {
   const q = useContractQuery<string | null>(api.getAdmin, null, 'admin')
   return { admin: q.data, loading: q.loading, error: q.error, reload: q.reload }
+}
+
+/** On-chain pause flag; shared key so a pause write refreshes every banner. */
+export function usePaused() {
+  const q = useContractQuery<boolean>(api.getPaused, false, 'paused')
+  return { paused: q.data, loading: q.loading, error: q.error, reload: q.reload }
 }
 
 export function usePendingAdmin() {

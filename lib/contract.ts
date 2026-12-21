@@ -47,6 +47,9 @@ export interface RawPayment {
   external_ref?: Uint8Array | null
   ivms_version?: string | null
   attested_at?: bigint | null
+  queried_at?: bigint | null
+  amended_at?: bigint | null
+  acknowledged_at?: bigint | null
   created_at: bigint
   created_ledger: number
   expires_at: bigint
@@ -82,6 +85,9 @@ export function mapPayment(r: RawPayment): PaymentRecord {
     externalRef: r.external_ref ? bytesToHex(r.external_ref) : undefined,
     ivmsVersion: r.ivms_version ?? undefined,
     attestedAt: optNum(r.attested_at),
+    queriedAt: optNum(r.queried_at),
+    amendedAt: optNum(r.amended_at),
+    acknowledgedAt: optNum(r.acknowledged_at),
     createdAt: Number(r.created_at),
     createdLedger: Number(r.created_ledger),
     expiresAt: Number(r.expires_at),
@@ -113,14 +119,21 @@ const EVENT_LABELS: Record<AuditEventType, string> = {
   vasp_reg: 'VASP registered',
   vasp_upd: 'VASP updated',
   thr_set: 'Threshold set',
+  exp_cap: 'Exposure cap set',
+  min_amt: 'Minimum amount set',
+  open_lim: 'Open payment limit set',
   admin_chg: 'Admin transferred',
   adm_prop: 'Admin proposed',
   adm_acc: 'Admin accepted',
+  adm_canc: 'Admin proposal cancelled',
   pay_sub: 'Payment submitted',
   att_sub: 'Attestation submitted',
   att_amd: 'Attestation amended',
+  att_ack: 'Attestation acknowledged',
   pay_rel: 'Payment released',
   pay_rej: 'Payment rejected',
+  pay_canc: 'Payment cancelled',
+  pay_qry: 'Payment queried',
   pay_recl: 'Payment reclaimed',
 }
 
@@ -148,7 +161,10 @@ export function mapEvent(e: {
   if (e.data && typeof e.data === 'object' && !(e.data instanceof Uint8Array)) {
     for (const [k, v] of Object.entries(e.data as Record<string, unknown>)) details[k] = stringify(v)
   }
-  if (details.amount && (type === 'pay_sub' || type === 'pay_rel' || type === 'pay_recl' || type === 'thr_set')) {
+  if (
+    details.amount &&
+    (type === 'pay_sub' || type === 'pay_rel' || type === 'pay_canc' || type === 'pay_recl' || type === 'thr_set')
+  ) {
     details.amount = fromUnits(details.amount)
   }
   if (type === 'thr_set') {
@@ -157,6 +173,18 @@ export function mapEvent(e: {
     } else {
       delete details.previous
     }
+  }
+  if (type === 'exp_cap') {
+    if (details.new_cap) details.new_cap = fromUnits(details.new_cap)
+    if (details.old_cap) {
+      details.old_cap = fromUnits(details.old_cap)
+    } else {
+      delete details.old_cap
+    }
+  }
+  if (type === 'min_amt') {
+    if (details.new_min) details.new_min = fromUnits(details.new_min)
+    if (details.old_min) details.old_min = fromUnits(details.old_min)
   }
   return {
     id: e.id,
@@ -307,13 +335,23 @@ export async function getAdmin(): Promise<string> {
   return read(c => c.admin())
 }
 
+/** On-chain pause flag (`is_paused`). */
+export async function getPaused(): Promise<boolean> {
+  return read(c => c.is_paused())
+}
+
 /** On-chain check: registered, `Active` and not expired (contract `is_vasp_active`). */
 export async function isVaspActive(address: string): Promise<boolean> {
   return read(c => c.is_vasp_active({ address }))
 }
 
+/** On-chain asset allowlist check (`is_asset_allowed`). */
+export async function isAssetAllowed(asset: string): Promise<boolean> {
+  return read(c => c.is_asset_allowed({ asset }))
+}
+
 export async function getThresholdAdmin(): Promise<string> {
-  throw new Error('threshold_admin view is not exported by the contract')
+  return read(c => c.threshold_admin())
 }
 
 /** Page size for `list_vasps`; the contract caps a single page at 100. */
@@ -348,6 +386,28 @@ export async function listPayments(limit = 100): Promise<PaymentRecord[]> {
   const ids = Array.from({ length: Math.min(count, limit) }, (_, i) => BigInt(count - 1 - i))
   const raws = await mapLimit(ids, RPC_CONCURRENCY, payment_id => read(c => c.get_payment({ payment_id })))
   return raws.map(mapPayment)
+}
+
+/**
+ * Pending payments in submission order (oldest first), one page at a time.
+ * Uses the contract's `list_pending` which returns ids in submission order.
+ */
+export async function listPendingPaymentsPage(start = 0): Promise<{ payments: PaymentRecord[]; nextStart: number; hasMore: boolean }> {
+  const ids = await read(c => c.list_pending({ start, limit: PAYMENT_PAGE_SIZE }))
+  const raws = await mapLimit(ids as bigint[], RPC_CONCURRENCY, payment_id => read(c => c.get_payment({ payment_id })))
+  const payments = raws.map(mapPayment)
+  const nextStart = start + ids.length
+  return { payments, nextStart, hasMore: ids.length === PAYMENT_PAGE_SIZE }
+}
+
+/**
+ * Find a payment by its attestation hash (64 hex chars).
+ * Returns the payment id as a string, or null when not found.
+ */
+export async function findPaymentByAttestation(hashHex: string): Promise<string | null> {
+  const id = await read(c => c.find_payment_by_attestation({ attestation_hash: Buffer.from(hexToBytes(hashHex)) }))
+  if (id === undefined || id === null) return null
+  return (id as bigint).toString()
 }
 
 /** Must match the contract's `MAX_PAGE_SIZE`. */
@@ -518,6 +578,14 @@ export async function getThreshold(asset: string, jurisdiction: string): Promise
   return BigInt(await read<bigint | number | string>('get_threshold', { asset, jurisdiction }))
 }
 
+/**
+ * Minimum payment amount for `asset`, in the asset's smallest unit. `submit_payment`
+ * rejects anything below it, so the form reads the same value before signing.
+ */
+export async function getMinAmount(asset: string): Promise<bigint> {
+  return BigInt(await read(c => c.get_min_amount({ asset })))
+}
+
 /** Contract events from the RPC's retention window (about 7 days on testnet). */
 export async function listAuditEvents(): Promise<AuditEventsResult> {
   assertConfigured()
@@ -598,6 +666,19 @@ export function registerVasp(
   )
 }
 
+/** Replace a VASP's IVMS101 encryption key (admin only). Validates the 32-byte hex key. */
+export function rotateVaspKey(signer: Signer, address: string, newKeyHex: string) {
+  return write(signer, 'rotate_vasp_key', {
+    address,
+    new_key: Buffer.from(parseVaspKey(newKeyHex)),
+  })
+}
+
+/** Rename a VASP and/or change its jurisdiction (admin only). */
+export function updateVasp(signer: Signer, address: string, name: string, jurisdiction: string) {
+  return write(signer, 'update_vasp', { address, name, jurisdiction })
+}
+
 export function setVaspStatus(signer: Signer, address: string, status: VaspStatus, reason: string) {
   return write(signer, c => c.set_vasp_status({ address, status: vaspStatusArg(status), reason }))
 }
@@ -628,8 +709,23 @@ export function cancelAdminProposal(signer: Signer) {
   return write(signer, c => c.cancel_admin_proposal())
 }
 
+/** Emergency pause: blocks new payments and releases; reject and reclaim stay open. */
+export function setPaused(signer: Signer, paused: boolean) {
+  return write(signer, c => c.set_paused({ paused }))
+}
+
 export function setThreshold(signer: Signer, asset: string, jurisdiction: string, amount: bigint) {
   return write(signer, c => c.set_threshold({ asset, jurisdiction, amount }))
+}
+
+/** Admin removes the Travel Rule rule for an (asset, jurisdiction) pair. */
+export function removeThreshold(signer: Signer, asset: string, jurisdiction: string) {
+  return write(signer, 'remove_threshold', { asset, jurisdiction })
+}
+
+/** Admin adds or removes an asset from the escrow allowlist. */
+export function setAssetAllowed(signer: Signer, asset: string, allowed: boolean) {
+  return write(signer, c => c.set_asset_allowed({ asset, allowed }))
 }
 
 /** Optional 32-byte external reference as hex, or undefined when blank. Throws on malformed hex. */
@@ -669,6 +765,19 @@ export function submitAttestation(signer: Signer, paymentId: string, hashHex: st
   )
 }
 
+/** Originating VASP replaces the attestation of a held payment; returns it to Pending. */
+export function amendAttestation(signer: Signer, paymentId: string, hashHex: string, ivmsVersion: string) {
+  return write(signer, 'amend_attestation', {
+    payment_id: BigInt(paymentId),
+    attestation_hash: Buffer.from(hexToBytes(hashHex)),
+    ivms_version: ivmsVersion,
+  })
+}
+
+export function acknowledgeAttestation(signer: Signer, paymentId: string) {
+  return write(signer, 'acknowledge_attestation', { payment_id: BigInt(paymentId) })
+}
+
 export function releasePayment(signer: Signer, paymentId: string) {
   return write(signer, c => c.release_payment({ payment_id: BigInt(paymentId), caller: signer.publicKey }))
 }
@@ -684,8 +793,70 @@ export function rejectPayment(signer: Signer, paymentId: string, reason: string,
   )
 }
 
+export function queryPayment(signer: Signer, paymentId: string, reason: string) {
+  return write(signer, 'query_payment', { payment_id: BigInt(paymentId), reason })
+}
+
+/** Originating VASP withdraws a held payment before any attestation was submitted. */
+export function cancelPayment(signer: Signer, paymentId: string) {
+  return write(signer, 'cancel_payment', { payment_id: BigInt(paymentId) })
+}
+
 export function reclaimExpired(signer: Signer, paymentId: string) {
   return write(signer, c => c.reclaim_expired({ payment_id: BigInt(paymentId) }))
+}
+
+/** Reclaim a held payment immediately, before expiry, when the receiving VASP is inactive. */
+export function reclaimInactive(signer: Signer, paymentId: string) {
+  return write(signer, c => c.reclaim_inactive({ payment_id: BigInt(paymentId) }))
+}
+
+/** Must match the contract's `MAX_REFUND_BATCH`. */
+export const REFUND_BATCH_SIZE = 100
+
+/**
+ * One `refund_pending_for_vasp` call: scans ids `[startId, startId + limit)`
+ * and returns the next id to resume from (`payment_count` when finished).
+ */
+export async function refundPendingForVasp(
+  signer: Signer,
+  vasp: string,
+  startId: number,
+  limit = REFUND_BATCH_SIZE,
+): Promise<number> {
+  const next = await write<bigint | number | string>(signer, c =>
+    c.refund_pending_for_vasp({ vasp, start_id: BigInt(startId), limit: BigInt(limit) }),
+  )
+  return Number(next)
+}
+
+export interface RefundProgress {
+  /** Ids scanned so far. */
+  scanned: number
+  /** Total payments on the contract, i.e. the id the scan stops at. */
+  total: number
+}
+
+/**
+ * Refund every pending payment addressed to an inactive VASP, one batch of at
+ * most `REFUND_BATCH_SIZE` ids at a time, until the returned cursor reaches
+ * `payment_count`. `onProgress` is called after each batch.
+ */
+export async function refundPendingForVaspAll(
+  signer: Signer,
+  vasp: string,
+  onProgress?: (progress: RefundProgress) => void,
+): Promise<RefundProgress> {
+  const total = Number(await read(c => c.payment_count()))
+  let cursor = 0
+  while (cursor < total) {
+    const next = await refundPendingForVasp(signer, vasp, cursor, REFUND_BATCH_SIZE)
+    // A contract that stops advancing would loop forever; treat it as done.
+    if (next <= cursor) break
+    cursor = next
+    onProgress?.({ scanned: cursor, total })
+  }
+  return { scanned: cursor, total }
 }
 
 /**
@@ -766,4 +937,13 @@ export async function sha256Hex(text: string): Promise<string> {
   const bytes = new Uint8Array(new TextEncoder().encode(text))
   const digest = await crypto.subtle.digest('SHA-256', bytes)
   return bytesToHex(new Uint8Array(digest))
+}
+
+/**
+ * The attestation hash recorded on-chain for an IVMS101 payload: sha256 over
+ * the RFC 8785 canonical JSON, as lowercase hex. Both the dashboard and the
+ * seed script go through this so they always agree.
+ */
+export async function ivmsAttestationHash(p: Parameters<typeof buildIvmsPayload>[0]): Promise<string> {
+  return sha256Hex(canonicalJson(buildIvmsPayload(p)))
 }

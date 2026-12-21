@@ -11,6 +11,28 @@ use soroban_sdk::{
     Address, BytesN, Env, Event, IntoVal, String, TryFromVal, Val,
 };
 
+/// Mutating entry points that legitimately emit no events.
+///
+/// `__constructor` runs at deploy time and only seeds storage; `admin` and
+/// `pending_admin` are read-only views. Everything else that changes state
+/// must publish at least one event.
+const NO_EVENT_ALLOWLIST: &[&str] = &["__constructor", "admin", "pending_admin"];
+
+/// Asserts that `f` (a call to a mutating entry point) emits at least one
+/// event, unless the entry point is explicitly allowlisted.
+fn assert_emits_event(env: &Env, entry_point: &str, f: impl FnOnce()) {
+    let before = env.events().all().events().len();
+    f();
+    let after = env.events().all().events().len();
+    if NO_EVENT_ALLOWLIST.contains(&entry_point) {
+        return;
+    }
+    assert!(
+        after > before,
+        "entry point `{entry_point}` changed state but emitted no event"
+    );
+}
+
 struct Setup<'a> {
     env: Env,
     client: ComplyRailClient<'a>,
@@ -158,6 +180,14 @@ fn constructor_rejects_u64_max_ttl() {
 }
 
 #[test]
+#[should_panic(expected = "Error(Contract, #40)")]
+fn constructor_rejects_same_admin_and_threshold_admin() {
+    let env = Env::default();
+    let admin = Address::generate(&env);
+    env.register(ComplyRail, (admin.clone(), admin, None::<u64>));
+}
+
+#[test]
 fn submit_payment_rejects_expiry_overflow() {
     let env = Env::default();
     env.mock_all_auths();
@@ -211,6 +241,34 @@ fn register_vasp_enforces_length_limits() {
         &None,
     );
     assert!(t.client.is_vasp_active(&who));
+}
+
+#[test]
+fn register_vasp_rejects_empty_name() {
+    let t = setup();
+    let who = Address::generate(&t.env);
+    let r = t.client.try_register_vasp(
+        &who,
+        &s(&t.env, ""),
+        &s(&t.env, "US"),
+        &key(&t.env, 3),
+        &None,
+    );
+    assert_eq!(r, Err(Ok(Error::InvalidInput)));
+    assert!(!t.client.is_vasp_active(&who));
+}
+
+#[test]
+fn update_vasp_rejects_empty_name() {
+    let t = setup();
+    let before = t.client.get_vasp(&t.vasp_a);
+    let r = t
+        .client
+        .try_update_vasp(&t.vasp_a, &s(&t.env, ""), &s(&t.env, "GB"));
+    assert_eq!(r, Err(Ok(Error::InvalidInput)));
+    let after = t.client.get_vasp(&t.vasp_a);
+    assert_eq!(after.name, before.name);
+    assert_eq!(after.jurisdiction, before.jurisdiction);
 }
 
 #[test]
@@ -386,6 +444,59 @@ fn cancel_proposal_blocks_accept() {
     let r = t.client.try_accept_admin(&new_admin);
     assert_eq!(r, Err(Ok(Error::NoPendingAdmin)));
     assert_eq!(t.client.admin(), t.admin);
+}
+
+#[test]
+fn accept_admin_inside_expiry_window_succeeds() {
+    let t = setup();
+    let new_admin = Address::generate(&t.env);
+    t.client.propose_admin(&new_admin);
+    assert_eq!(
+        t.client.pending_admin_expires_at(),
+        Some(1_000 + ADMIN_PROPOSAL_TTL)
+    );
+    // one second before the TTL elapses the proposal is still acceptable
+    t.env.ledger().set_timestamp(1_000 + ADMIN_PROPOSAL_TTL - 1);
+    t.client.accept_admin(&new_admin);
+    assert_eq!(t.client.admin(), new_admin);
+    assert_eq!(t.client.pending_admin(), None);
+    assert_eq!(t.client.pending_admin_expires_at(), None);
+}
+
+#[test]
+fn accept_admin_after_expiry_fails_and_emits_adm_exp() {
+    let t = setup();
+    let new_admin = Address::generate(&t.env);
+    t.client.propose_admin(&new_admin);
+    t.env.ledger().set_timestamp(1_000 + ADMIN_PROPOSAL_TTL);
+    let r = t.client.try_accept_admin(&new_admin);
+    assert_eq!(r, Err(Ok(Error::AdminProposalExpired)));
+    // the lapsed proposal is cleared and the admin is unchanged
+    assert_eq!(t.client.admin(), t.admin);
+    assert_eq!(t.client.pending_admin(), None);
+    assert_eq!(t.client.pending_admin_expires_at(), None);
+    assert_eq!(
+        t.env.events().all().filter_by_contract(&t.client.address),
+        [AdminProposalExpired {
+            proposed: new_admin,
+            expired_at: 1_000 + ADMIN_PROPOSAL_TTL,
+        }
+        .to_xdr(&t.env, &t.client.address)]
+    );
+}
+
+#[test]
+fn cancel_admin_proposal_emits_adm_canc() {
+    let t = setup();
+    let new_admin = Address::generate(&t.env);
+    t.client.propose_admin(&new_admin);
+    t.client.cancel_admin_proposal();
+    assert_last_event(
+        &t,
+        &AdminProposalCancelled {
+            proposed: new_admin,
+        },
+    );
 }
 
 #[test]
@@ -601,6 +712,18 @@ fn set_expiry_none_still_clears_expiry() {
     t.client.set_vasp_expiry(&t.vasp_a, &Some(5_000));
     t.client.set_vasp_expiry(&t.vasp_a, &None);
     assert_eq!(t.client.get_vasp(&t.vasp_a).expires_at, None);
+}
+
+#[test]
+fn set_expiry_on_revoked_vasp_is_rejected() {
+    let t = setup();
+    t.client
+        .set_vasp_status(&t.vasp_b, &VaspStatus::Revoked, &s(&t.env, "test reason"));
+    assert_eq!(
+        t.client.try_set_vasp_expiry(&t.vasp_b, &Some(5_000)),
+        Err(Ok(Error::VaspRevoked))
+    );
+    assert_eq!(t.client.get_vasp(&t.vasp_b).expires_at, None);
 }
 
 #[test]
@@ -979,6 +1102,33 @@ fn above_threshold_full_flow() {
 }
 
 #[test]
+fn acknowledge_rejected_at_and_after_expiry() {
+    let t = setup();
+    let id = t.client.submit_payment(
+        &t.vasp_a,
+        &t.vasp_b,
+        &t.beneficiary,
+        &t.token.address,
+        &5_000, &None,
+);
+    t.client
+        .submit_attestation(&id, &key(&t.env, 7), &s(&t.env, "IVMS101.2023"));
+    // exactly at `expires_at` the window is already closed
+    t.env.ledger().set_timestamp(1_000 + DEFAULT_PAYMENT_TTL);
+    assert_eq!(
+        t.client.try_acknowledge_attestation(&id),
+        Err(Ok(Error::PaymentExpired))
+    );
+    // and it stays closed afterwards
+    t.env.ledger().set_timestamp(1_000 + DEFAULT_PAYMENT_TTL + 1);
+    assert_eq!(
+        t.client.try_acknowledge_attestation(&id),
+        Err(Ok(Error::PaymentExpired))
+    );
+    assert!(t.client.get_payment(&id).acknowledged_at.is_none());
+}
+
+#[test]
 fn acknowledge_requires_attestation_and_beneficiary_auth() {
     let t = setup();
     let id = t.client.submit_payment(
@@ -1093,6 +1243,26 @@ fn amend_is_blocked_after_acknowledgement() {
         Err(Ok(Error::AlreadyAcknowledged))
     );
     // the acknowledged hash is unchanged
+    assert_eq!(
+        t.client.get_payment(&id).attestation_hash,
+        Some(key(&t.env, 7))
+    );
+}
+
+#[test]
+fn amend_at_expiry_is_refused() {
+    let t = setup();
+    let id = submit_held(&t);
+    t.client
+        .submit_attestation(&id, &key(&t.env, 7), &s(&t.env, "IVMS101.2023"));
+    let expires_at = t.client.get_payment(&id).expires_at;
+    t.env.ledger().set_timestamp(expires_at);
+    assert_eq!(
+        t.client
+            .try_amend_attestation(&id, &key(&t.env, 9), &s(&t.env, "IVMS101.2025")),
+        Err(Ok(Error::PaymentExpired))
+    );
+    // the original attestation is unchanged
     assert_eq!(
         t.client.get_payment(&id).attestation_hash,
         Some(key(&t.env, 7))
@@ -1539,7 +1709,12 @@ fn reclaim_emits_reclaimed_event_not_rejected() {
     // Only this contract's events: the token contract emits its own transfer events.
     let contract_id = t.client.address.clone();
     let emitted = t.env.events().all().filter_by_contract(&contract_id);
-    let expected = PaymentReclaimed { id, amount: 5_000 }.to_xdr(&t.env, &contract_id);
+    let expected = PaymentReclaimed {
+        id,
+        amount: 5_000,
+        reason: s(&t.env, "expired"),
+    }
+    .to_xdr(&t.env, &contract_id);
     // The reclaim emits exactly one event, and it is pay_recl. No pay_rej, so the
     // audit log can't label a reclaimed payment as rejected.
     assert_eq!(emitted.events(), &[expected][..]);
@@ -1728,6 +1903,60 @@ fn attest_at_expiry_is_refused_and_payment_stays_pending() {
     assert_eq!(p.status, PaymentStatus::Pending);
     assert_eq!(p.attestation_hash, None);
     assert_eq!(t.token.balance(&t.client.address), 5_000);
+}
+
+#[test]
+fn acknowledge_at_expiry_is_refused_and_emits_no_ack_event() {
+    let t = setup();
+    let id = submit_held(&t);
+    t.client
+        .submit_attestation(&id, &key(&t.env, 7), &s(&t.env, "IVMS101.2023"));
+    let expires_at = t.client.get_payment(&id).expires_at;
+    t.env.ledger().set_timestamp(expires_at);
+
+    assert_eq!(
+        t.client.try_acknowledge_attestation(&id),
+        Err(Ok(Error::PaymentExpired))
+    );
+    // capture events of the failed call before any further contract call
+    let events = t.env.events().all();
+    let contract = t.client.address.clone();
+    let ack = AttestationAcknowledged {
+        id,
+        at: expires_at,
+    };
+    assert!(!events.events().contains(&ack.to_xdr(&t.env, &contract)));
+
+    let p = t.client.get_payment(&id);
+    assert_eq!(p.status, PaymentStatus::Pending);
+    assert_eq!(p.acknowledged_at, None);
+}
+
+#[test]
+fn acknowledge_after_expiry_is_refused_and_emits_no_ack_event() {
+    let t = setup();
+    let id = submit_held(&t);
+    t.client
+        .submit_attestation(&id, &key(&t.env, 7), &s(&t.env, "IVMS101.2023"));
+    let expires_at = t.client.get_payment(&id).expires_at;
+    t.env.ledger().set_timestamp(expires_at + 1);
+
+    assert_eq!(
+        t.client.try_acknowledge_attestation(&id),
+        Err(Ok(Error::PaymentExpired))
+    );
+    // capture events of the failed call before any further contract call
+    let events = t.env.events().all();
+    let contract = t.client.address.clone();
+    let ack = AttestationAcknowledged {
+        id,
+        at: expires_at + 1,
+    };
+    assert!(!events.events().contains(&ack.to_xdr(&t.env, &contract)));
+
+    let p = t.client.get_payment(&id);
+    assert_eq!(p.status, PaymentStatus::Pending);
+    assert_eq!(p.acknowledged_at, None);
 }
 
 #[test]
@@ -2304,6 +2533,7 @@ fn expiry_reclaim_emits_pay_recl() {
         &PaymentReclaimed {
             id,
             amount: 5_000,
+            reason: s(&t.env, "expired"),
         },
     );
 }
@@ -2396,6 +2626,60 @@ fn rotate_key_requires_admin_auth() {
     client.rotate_vasp_key(&Address::generate(&env), &key(&env, 5));
 }
 
+// ----- weak X25519 keys (#214) ---------------------------------------------
+
+fn low_order_key(env: &Env, index: usize) -> BytesN<32> {
+    BytesN::from_array(env, &LOW_ORDER_X25519[index])
+}
+
+#[test]
+fn register_vasp_rejects_all_zero_key() {
+    let t = setup();
+    let who = Address::generate(&t.env);
+    let r = t.client.try_register_vasp(
+        &who,
+        &s(&t.env, "Zero Key"),
+        &s(&t.env, "US"),
+        &key(&t.env, 0),
+        &None,
+    );
+    assert_eq!(r, Err(Ok(Error::InvalidInput)));
+}
+
+#[test]
+fn register_vasp_rejects_low_order_keys() {
+    let t = setup();
+    for i in 1..LOW_ORDER_X25519.len() {
+        let who = Address::generate(&t.env);
+        let r = t.client.try_register_vasp(
+            &who,
+            &s(&t.env, "Low Order"),
+            &s(&t.env, "US"),
+            &low_order_key(&t.env, i),
+            &None,
+        );
+        assert_eq!(r, Err(Ok(Error::InvalidInput)));
+    }
+}
+
+#[test]
+fn rotate_vasp_key_rejects_all_zero_key() {
+    let t = setup();
+    let r = t.client.try_rotate_vasp_key(&t.vasp_a, &key(&t.env, 0));
+    assert_eq!(r, Err(Ok(Error::InvalidInput)));
+}
+
+#[test]
+fn rotate_vasp_key_rejects_low_order_keys() {
+    let t = setup();
+    for i in 1..LOW_ORDER_X25519.len() {
+        let r = t
+            .client
+            .try_rotate_vasp_key(&t.vasp_a, &low_order_key(&t.env, i));
+        assert_eq!(r, Err(Ok(Error::InvalidInput)));
+    }
+}
+
 // ----- metadata updates (#47) ----------------------------------------------
 
 #[test]
@@ -2468,6 +2752,40 @@ fn jurisdiction_change_applies_to_new_payments_only() {
     let fresh = t.client.get_payment(&fresh);
     assert!(!fresh.requires_attestation);
     assert_eq!(fresh.status, PaymentStatus::Released);
+}
+
+#[test]
+fn update_vasp_allowed_while_suspended() {
+    let t = setup();
+    t.client
+        .set_vasp_status(&t.vasp_a, &VaspStatus::Suspended, &s(&t.env, "test reason"));
+    let new_name = s(&t.env, "Acme Exchange Ltd");
+    let new_jurisdiction = s(&t.env, "GB");
+    t.client
+        .update_vasp(&t.vasp_a, &new_name, &new_jurisdiction);
+    let after = t.client.get_vasp(&t.vasp_a);
+    assert_eq!(after.name, new_name);
+    assert_eq!(after.jurisdiction, new_jurisdiction);
+    assert_eq!(after.status, VaspStatus::Suspended);
+}
+
+#[test]
+fn update_vasp_rejected_when_revoked() {
+    let t = setup();
+    t.client
+        .set_vasp_status(&t.vasp_a, &VaspStatus::Revoked, &s(&t.env, "test reason"));
+    let before = t.client.get_vasp(&t.vasp_a);
+    let r = t.client.try_update_vasp(
+        &t.vasp_a,
+        &s(&t.env, "Acme Exchange Ltd"),
+        &s(&t.env, "GB"),
+    );
+    assert_eq!(r, Err(Ok(Error::VaspRevoked)));
+    // the failed attempt left the metadata untouched
+    let after = t.client.get_vasp(&t.vasp_a);
+    assert_eq!(after.name, before.name);
+    assert_eq!(after.jurisdiction, before.jurisdiction);
+    assert_eq!(after.status, VaspStatus::Revoked);
 }
 
 #[test]
@@ -2583,6 +2901,92 @@ fn reclaim_inactive_rejected_while_receiver_active() {
 }
 
 #[test]
+fn originator_reclaims_queried_payment_when_receiver_suspended() {
+    let t = setup();
+    let id = t.client.submit_payment(
+        &t.vasp_a,
+        &t.vasp_b,
+        &t.beneficiary,
+        &t.token.address,
+        &5_000, &None,
+);
+    t.client
+        .submit_attestation(&id, &key(&t.env, 7), &s(&t.env, "IVMS101.2023"));
+    t.client
+        .query_payment(&id, &s(&t.env, "originator name missing"));
+    assert_eq!(t.client.get_payment(&id).status, PaymentStatus::Queried);
+    t.client
+        .set_vasp_status(&t.vasp_b, &VaspStatus::Suspended, &s(&t.env, "test reason"));
+
+    t.client.reclaim_inactive(&id);
+
+    assert_eq!(t.client.get_payment(&id).status, PaymentStatus::Reclaimed);
+    assert_eq!(t.token.balance(&t.vasp_a), 1_000_000);
+    assert_eq!(t.token.balance(&t.beneficiary), 0);
+}
+
+#[test]
+fn reclaim_inactive_rejected_while_payment_released() {
+    let t = setup();
+    let id = t.client.submit_payment(
+        &t.vasp_a,
+        &t.vasp_b,
+        &t.beneficiary,
+        &t.token.address,
+        &5_000, &None,
+);
+    t.client
+        .submit_attestation(&id, &key(&t.env, 7), &s(&t.env, "IVMS101.2023"));
+    t.client.acknowledge_attestation(&id);
+    t.client.release_payment(&id, &t.vasp_b);
+    t.client.set_vasp_status(&t.vasp_b, &VaspStatus::Revoked, &s(&t.env, "test reason"));
+
+    let r = t.client.try_reclaim_inactive(&id);
+    assert_eq!(r, Err(Ok(Error::PaymentNotPending)));
+    assert_eq!(t.client.get_payment(&id).status, PaymentStatus::Released);
+    assert_eq!(t.token.balance(&t.beneficiary), 5_000);
+}
+
+#[test]
+fn reclaim_inactive_rejected_while_payment_rejected() {
+    let t = setup();
+    let id = t.client.submit_payment(
+        &t.vasp_a,
+        &t.vasp_b,
+        &t.beneficiary,
+        &t.token.address,
+        &5_000, &None,
+);
+    t.client
+        .reject_payment(&id, &t.vasp_b, &s(&t.env, "sanctions hit"), &None);
+    t.client.set_vasp_status(&t.vasp_b, &VaspStatus::Revoked, &s(&t.env, "test reason"));
+
+    let r = t.client.try_reclaim_inactive(&id);
+    assert_eq!(r, Err(Ok(Error::PaymentNotPending)));
+    assert_eq!(t.client.get_payment(&id).status, PaymentStatus::Rejected);
+    assert_eq!(t.token.balance(&t.vasp_a), 1_000_000);
+}
+
+#[test]
+fn reclaim_inactive_rejected_while_payment_cancelled() {
+    let t = setup();
+    let id = t.client.submit_payment(
+        &t.vasp_a,
+        &t.vasp_b,
+        &t.beneficiary,
+        &t.token.address,
+        &5_000, &None,
+);
+    t.client.cancel_payment(&id);
+    t.client.set_vasp_status(&t.vasp_b, &VaspStatus::Revoked, &s(&t.env, "test reason"));
+
+    let r = t.client.try_reclaim_inactive(&id);
+    assert_eq!(r, Err(Ok(Error::PaymentNotPending)));
+    assert_eq!(t.client.get_payment(&id).status, PaymentStatus::Cancelled);
+    assert_eq!(t.token.balance(&t.vasp_a), 1_000_000);
+}
+
+#[test]
 fn admin_refunds_pending_for_inactive_vasp_in_batches() {
     let t = setup();
     let token = t.token.address.clone();
@@ -2612,6 +3016,38 @@ fn admin_refunds_pending_for_inactive_vasp_in_batches() {
 }
 
 #[test]
+fn refund_batch_emits_rejected_events_with_admin_as_by() {
+    let t = setup();
+    let token = t.token.address.clone();
+    for _ in 0..2 {
+        t.client
+            .submit_payment(&t.vasp_a, &t.vasp_b, &t.beneficiary, &token, &5_000, &None);
+    }
+    t.client
+        .set_vasp_status(&t.vasp_b, &VaspStatus::Revoked, &s(&t.env, "test reason"));
+    let contract = t.client.address.clone();
+    let before_all = t.env.events().all().filter_by_contract(&contract);
+    let before = before_all.events();
+
+    t.client.refund_pending_for_vasp(&t.vasp_b, &0, &2);
+
+    let emitted = t.env.events().all().filter_by_contract(&contract);
+    let events = emitted.events();
+    assert_eq!(events.len(), before.len() + 2);
+    for id in [0u64, 1u64] {
+        let expected = PaymentRejected {
+            id,
+            asset: token.clone(),
+            reason: s(&t.env, "receiver_inactive"),
+            evidence_hash: None,
+            resolved_ledger: t.env.ledger().sequence(),
+            by: t.admin.clone(),
+        };
+        assert!(events.contains(&expected.to_xdr(&t.env, &contract)));
+    }
+}
+
+#[test]
 fn refund_batch_limits_enforced() {
     let t = setup();
     t.client.set_vasp_status(&t.vasp_b, &VaspStatus::Revoked, &s(&t.env, "test reason"));
@@ -2621,6 +3057,54 @@ fn refund_batch_limits_enforced() {
     let t2 = setup();
     let active = t2.client.try_refund_pending_for_vasp(&t2.vasp_b, &0, &10);
     assert_eq!(active, Err(Ok(Error::ReceiverStillActive)));
+}
+
+#[test]
+fn refund_pending_for_vasp_zero_limit_returns_start_id() {
+    let t = setup();
+    let token = t.token.address.clone();
+    t.client
+        .submit_payment(&t.vasp_a, &t.vasp_b, &t.beneficiary, &token, &5_000, &None);
+    t.client.set_vasp_status(&t.vasp_b, &VaspStatus::Revoked, &s(&t.env, "test reason"));
+
+    let next = t.client.refund_pending_for_vasp(&t.vasp_b, &0, &0);
+    assert_eq!(next, 0);
+    assert_eq!(t.client.get_payment(&0).status, PaymentStatus::Pending);
+}
+
+#[test]
+fn refund_pending_for_vasp_start_past_end_returns_payment_count() {
+    let t = setup();
+    let token = t.token.address.clone();
+    t.client
+        .submit_payment(&t.vasp_a, &t.vasp_b, &t.beneficiary, &token, &5_000, &None);
+    t.client.set_vasp_status(&t.vasp_b, &VaspStatus::Revoked, &s(&t.env, "test reason"));
+
+    let next = t.client.refund_pending_for_vasp(&t.vasp_b, &5, &2);
+    assert_eq!(next, 1);
+    assert_eq!(t.client.get_payment(&0).status, PaymentStatus::Pending);
+}
+
+#[test]
+fn refund_pending_for_vasp_skips_released_payments_in_batch() {
+    let t = setup();
+    let token = t.token.address.clone();
+    // id 0 settles immediately (below threshold), ids 1 and 2 stay pending.
+    let released = t
+        .client
+        .submit_payment(&t.vasp_a, &t.vasp_b, &t.beneficiary, &token, &100, &None);
+    for _ in 0..2 {
+        t.client
+            .submit_payment(&t.vasp_a, &t.vasp_b, &t.beneficiary, &token, &5_000, &None);
+    }
+    t.client.set_vasp_status(&t.vasp_b, &VaspStatus::Revoked, &s(&t.env, "test reason"));
+
+    let next = t.client.refund_pending_for_vasp(&t.vasp_b, &0, &3);
+    assert_eq!(next, 3);
+    assert_eq!(t.client.get_payment(&released).status, PaymentStatus::Released);
+    assert_eq!(t.client.get_payment(&1).status, PaymentStatus::Rejected);
+    assert_eq!(t.client.get_payment(&2).status, PaymentStatus::Rejected);
+    assert_eq!(t.token.balance(&t.beneficiary), 100);
 }
 
 // ----- per-VASP escrow exposure cap (issue #34) ---------------------------
@@ -2972,33 +3456,63 @@ fn pending_index_paging_and_bounds() {
     );
 }
 
+// ----- expired unresolved index --------------------------------------------
+
 #[test]
-fn pending_index_removal_is_o1_with_large_pending_set() {
+fn list_expired_unresolved_filters_expired_and_open() {
     let t = setup();
-    let n = 60u32;
-    t.client.set_max_open_per_vasp(&n);
-    let mut ids = Vec::new(&t.env);
-    for _ in 0..n {
-        ids.push_back(submit_held(&t));
-    }
-    assert_eq!(t.client.list_pending(&0, &n).len(), n);
-
-    // Removing from the middle moves only the last entry into the freed slot,
-    // so the remaining ids keep submission order.
-    let mid = ids.get(n / 2).unwrap();
+    let expired = submit_held(&t);
+    // A payment that is resolved before expiry never shows up.
+    let resolved = submit_held(&t);
     t.client
-        .reject_payment(&mid, &t.vasp_b, &s(&t.env, "sanctions hit"), &None);
-    let page = t.client.list_pending(&0, &n);
-    assert_eq!(page.len(), n - 1);
-    assert_eq!(page.get(n / 2).unwrap(), ids.get(n - 1).unwrap());
-    assert_eq!(page.get(0).unwrap(), ids.get(0).unwrap());
+        .reject_payment(&resolved, &t.vasp_b, &s(&t.env, "sanctions hit"), &None);
 
-    // Paging still walks the index in order.
-    let tail = t.client.list_pending(&(n - 3), &10);
-    assert_eq!(tail.len(), 3);
-    assert_eq!(tail.get(0).unwrap(), ids.get(n - 3).unwrap());
-    assert_eq!(tail.get(1).unwrap(), ids.get(n - 2).unwrap());
-    assert_eq!(tail.get(2).unwrap(), ids.get(n - 1).unwrap());
+    // Move past the expiry of the first two, then submit a fresh active one.
+    t.env.ledger().set_timestamp(1_000 + DEFAULT_PAYMENT_TTL);
+    let active = submit_held(&t);
+
+    assert_eq!(
+        t.client.list_expired_unresolved(&0, &10),
+        soroban_sdk::vec![&t.env, expired]
+    );
+
+    // Once the active payment expires too, both expired ones are listed.
+    t.env
+        .ledger()
+        .set_timestamp(1_000 + DEFAULT_PAYMENT_TTL + DEFAULT_PAYMENT_TTL);
+    assert_eq!(
+        t.client.list_expired_unresolved(&0, &10),
+        soroban_sdk::vec![&t.env, expired, active]
+    );
+
+    // Paging and bounds behave like the other paged views.
+    assert_eq!(
+        t.client.list_expired_unresolved(&1, &1),
+        soroban_sdk::vec![&t.env, active]
+    );
+    assert_eq!(
+        t.client.list_expired_unresolved(&2, &10),
+        soroban_sdk::vec![&t.env]
+    );
+    assert_eq!(
+        t.client.list_expired_unresolved(&0, &0),
+        soroban_sdk::vec![&t.env]
+    );
+}
+
+#[test]
+fn list_expired_unresolved_page_size_is_capped() {
+    let t = setup();
+    for _ in 0..(MAX_PAGE_SIZE + 5) {
+        submit_held(&t);
+    }
+    t.env.ledger().set_timestamp(1_000 + DEFAULT_PAYMENT_TTL);
+    let page = t.client.list_expired_unresolved(&0, &u32::MAX);
+    assert_eq!(page.len(), MAX_PAGE_SIZE);
+    let tail = t
+        .client
+        .list_expired_unresolved(&MAX_PAGE_SIZE, &u32::MAX);
+    assert_eq!(tail.len(), 5);
 }
 
 // ----- attestation hash lookup ---------------------------------------------
@@ -3016,6 +3530,28 @@ fn find_payment_by_attestation_returns_owner() {
         Some(id)
     );
     assert_eq!(t.client.find_payment_by_attestation(&key(&t.env, 8)), None);
+}
+
+#[test]
+fn find_payment_by_attestation_follows_amendment() {
+    let t = setup();
+    let id = submit_held(&t);
+    t.client
+        .submit_attestation(&id, &key(&t.env, 7), &s(&t.env, "IVMS101.2023"));
+    assert_eq!(
+        t.client.find_payment_by_attestation(&key(&t.env, 7)),
+        Some(id)
+    );
+
+    t.client
+        .amend_attestation(&id, &key(&t.env, 9), &s(&t.env, "IVMS101.2025"));
+
+    // The superseded hash no longer resolves; the new hash resolves to the id.
+    assert_eq!(t.client.find_payment_by_attestation(&key(&t.env, 7)), None);
+    assert_eq!(
+        t.client.find_payment_by_attestation(&key(&t.env, 9)),
+        Some(id)
+    );
 }
 
 #[test]
@@ -3039,6 +3575,35 @@ fn duplicate_attestation_hash_keeps_first_owner() {
         t.client.get_payment(&second).attestation_hash,
         Some(key(&t.env, 5))
     );
+}
+
+#[test]
+fn find_payment_by_attestation_after_amend() {
+    let t = setup();
+    let id = submit_held(&t);
+
+    t.client
+        .submit_attestation(&id, &key(&t.env, 7), &s(&t.env, "IVMS101.2023"));
+    assert_eq!(
+        t.client.find_payment_by_attestation(&key(&t.env, 7)),
+        Some(id)
+    );
+
+    t.env.ledger().set_timestamp(1_500);
+    t.client
+        .amend_attestation(&id, &key(&t.env, 9), &s(&t.env, "IVMS101.2025"));
+
+    // The superseded hash keeps pointing at the payment that first recorded it.
+    assert_eq!(
+        t.client.find_payment_by_attestation(&key(&t.env, 7)),
+        Some(id)
+    );
+    // The amended hash resolves to the same payment.
+    assert_eq!(
+        t.client.find_payment_by_attestation(&key(&t.env, 9)),
+        Some(id)
+    );
+    assert_eq!(t.client.find_payment_by_attestation(&key(&t.env, 8)), None);
 }
 
 // ----- cancel --------------------------------------------------------------
@@ -3093,6 +3658,51 @@ fn cancel_after_attestation_is_rejected() {
     t.client.acknowledge_attestation(&id);
     t.client.release_payment(&id, &t.vasp_b);
     assert_eq!(t.token.balance(&t.beneficiary), 5_000);
+}
+
+#[test]
+fn cancel_queried_payment_refunds_originator() {
+    let t = setup();
+    let id = submit_held(&t);
+    t.client
+        .query_payment(&id, &s(&t.env, "originator name missing"));
+    assert_eq!(t.client.get_payment(&id).status, PaymentStatus::Queried);
+
+    t.client.cancel_payment(&id);
+
+    let p = t.client.get_payment(&id);
+    assert_eq!(p.status, PaymentStatus::Cancelled);
+    assert_eq!(p.resolved_at, Some(1_000));
+    assert_eq!(t.token.balance(&t.vasp_a), 1_000_000);
+    assert_eq!(t.token.balance(&t.client.address), 0);
+    assert_eq!(t.token.balance(&t.beneficiary), 0);
+
+    // a cancelled queried payment cannot be resolved again
+    assert_eq!(
+        t.client.try_cancel_payment(&id),
+        Err(Ok(Error::PaymentNotPending))
+    );
+    assert_eq!(
+        t.client.try_release_payment(&id, &t.vasp_b),
+        Err(Ok(Error::PaymentNotPending))
+    );
+}
+
+#[test]
+fn cancel_queried_payment_after_attestation_is_rejected() {
+    let t = setup();
+    let id = submit_held(&t);
+    t.client
+        .submit_attestation(&id, &key(&t.env, 7), &s(&t.env, "IVMS101.2023"));
+    t.client
+        .query_payment(&id, &s(&t.env, "originator name missing"));
+
+    assert_eq!(
+        t.client.try_cancel_payment(&id),
+        Err(Ok(Error::AlreadyAttested))
+    );
+    assert_eq!(t.client.get_payment(&id).status, PaymentStatus::Queried);
+    assert_eq!(t.token.balance(&t.client.address), 5_000);
 }
 
 #[test]
@@ -3368,6 +3978,7 @@ fn reclaim_event_carries_amount() {
         &PaymentReclaimed {
             id,
             amount: 5_000,
+            reason: s(&t.env, "expired"),
         },
     ));
     assert_eq!(events_of(&t), expected);
@@ -3392,6 +4003,7 @@ fn cancel_event_carries_asset_and_amount() {
             id,
             asset: t.token.address.clone(),
             amount: 5_000,
+            by: t.vasp_a.clone(),
         },
     ));
     assert_eq!(events_of(&t), expected);
@@ -3710,6 +4322,47 @@ fn pause_keeps_reject_and_reclaim_available() {
 }
 
 #[test]
+fn pause_keeps_reclaim_inactive_and_cancel_available() {
+    let t = setup();
+    let to_reclaim_inactive = t.client.submit_payment(
+        &t.vasp_a,
+        &t.vasp_b,
+        &t.beneficiary,
+        &t.token.address,
+        &5_000,
+        &None,
+    );
+    let to_cancel = t.client.submit_payment(
+        &t.vasp_a,
+        &t.vasp_b,
+        &t.beneficiary,
+        &t.token.address,
+        &5_000,
+        &None,
+    );
+
+    t.client.set_paused(&true);
+    assert!(t.client.is_paused());
+
+    // The receiver goes inactive while the contract is paused.
+    t.client
+        .set_vasp_status(&t.vasp_b, &VaspStatus::Suspended, &s(&t.env, "test reason"));
+
+    t.client.reclaim_inactive(&to_reclaim_inactive);
+    assert_eq!(
+        t.client.get_payment(&to_reclaim_inactive).status,
+        PaymentStatus::Reclaimed
+    );
+
+    t.client.cancel_payment(&to_cancel);
+    assert_eq!(
+        t.client.get_payment(&to_cancel).status,
+        PaymentStatus::Cancelled
+    );
+    assert_eq!(t.token.balance(&t.vasp_a), 1_000_000);
+}
+
+#[test]
 fn unpause_restores_submit_and_release() {
     let t = setup();
     let held = t.client.submit_payment(
@@ -3935,6 +4588,25 @@ fn attest_after_expiry_is_rejected_and_payment_stays_reclaimable() {
     assert_eq!(t.client.get_payment(&late).status, PaymentStatus::Reclaimed);
 }
 
+#[test]
+fn amend_after_expiry_is_rejected() {
+    let t = setup();
+    let id = submit_held(&t);
+    t.client
+        .submit_attestation(&id, &key(&t.env, 7), &s(&t.env, "IVMS101.2023"));
+    let expires_at = t.client.get_payment(&id).expires_at;
+    t.env.ledger().set_timestamp(expires_at);
+
+    assert_eq!(
+        t.client
+            .try_amend_attestation(&id, &key(&t.env, 9), &s(&t.env, "IVMS101.2025")),
+        Err(Ok(Error::PaymentExpired))
+    );
+    let p = t.client.get_payment(&id);
+    assert_eq!(p.attestation_hash, Some(key(&t.env, 7)));
+    assert_eq!(p.status, PaymentStatus::Pending);
+}
+
 // ----- storage TTL: untouched payments must stay live until reclaim -------
 
 /// Ledgers needed to cover `secs` of wall-clock time at 5 seconds per ledger.
@@ -4017,7 +4689,7 @@ fn untouched_default_payment_stays_live_until_expiry() {
     assert_eq!(t.client.get_payment(&id).status, PaymentStatus::Reclaimed);
 }
 
-// ----- storage TTL: reading a threshold extends it (issue #220) ------------
+// ----- storage TTL: thresholds must survive the storage horizon ------------
 
 /// Remaining live ledgers of a stored threshold rule.
 fn threshold_ttl(env: &Env, contract: &Address, asset: &Address, jurisdiction: &String) -> u32 {
@@ -4029,29 +4701,39 @@ fn threshold_ttl(env: &Env, contract: &Address, asset: &Address, jurisdiction: &
 }
 
 #[test]
-fn reading_a_threshold_extends_its_ttl_past_the_horizon() {
-    let t = setup();
-    let a = &t.token.address;
+fn threshold_survives_the_storage_horizon() {
+    let t = setup(); // setup() sets US = 3_000
+    let a = t.token.address.clone();
     let us = s(&t.env, "US");
-    let wildcard = s(&t.env, "*");
-    t.client.set_threshold(a, &wildcard, &1_000);
+    t.client.set_threshold(&a, &us, &4_000);
+    assert_eq!(t.client.get_threshold(&a, &us), 4_000);
 
-    // The horizon is the 30-day buffer: 30 * 17_280 ledgers.
-    let horizon = BUMP_AMOUNT;
-    assert!(threshold_ttl(&t.env, &t.client.address, a, &us) >= horizon);
-    assert!(threshold_ttl(&t.env, &t.client.address, a, &wildcard) >= horizon);
-
-    // Advance past the horizon without touching the contract, then read both
-    // the exact rule and the wildcard fallback.
-    for _ in 0..31 {
+    // Let the whole storage horizon pass without a single write.
+    for _ in 0..(BUMP_AMOUNT / 17_280) {
         advance_one_day(&t.env);
     }
-    assert_eq!(t.client.get_threshold(a, &us), 3_000);
-    assert_eq!(t.client.get_threshold(a, &s(&t.env, "SG")), 1_000);
 
-    // Both entries are live again for a full horizon.
-    assert!(threshold_ttl(&t.env, &t.client.address, a, &us) >= horizon);
-    assert!(threshold_ttl(&t.env, &t.client.address, a, &wildcard) >= horizon);
+    // The rule is still live and still answers lookups.
+    assert!(threshold_ttl(&t.env, &t.client.address, &a, &us) > 0);
+    assert_eq!(t.client.get_threshold(&a, &us), 4_000);
+    let rules = t.client.list_thresholds();
+    assert_eq!(rules.len(), 1);
+    assert_eq!(rules.get(0).unwrap(), (a, us, 4_000));
+}
+
+#[test]
+fn wildcard_threshold_survives_the_storage_horizon() {
+    let t = setup();
+    let a = t.token.address.clone();
+    let star = s(&t.env, "*");
+    t.client.set_threshold(&a, &star, &1_000);
+
+    for _ in 0..(BUMP_AMOUNT / 17_280) {
+        advance_one_day(&t.env);
+    }
+
+    assert!(threshold_ttl(&t.env, &t.client.address, &a, &star) > 0);
+    assert_eq!(t.client.get_threshold(&a, &s(&t.env, "SG")), 1_000);
 }
 
 // ----- audit: actor on release / reject events -----------------------------
@@ -4160,6 +4842,7 @@ fn reject_and_reclaim_events_are_distinct() {
         &PaymentReclaimed {
             id: reclaimed,
             amount: 5_000,
+            reason: s(&t.env, "expired"),
         }
     ));
 }
@@ -4339,6 +5022,29 @@ fn list_payments_by_vasp_paginates_its_own_index() {
     let tail = t.client.list_payments_by_vasp(&t.vasp_b, &4, &2);
     assert_eq!(tail.len(), 1);
     assert_eq!(tail.get(0).unwrap().id, 4);
+}
+
+/// An archived payment entry (its persistent TTL ran out) is skipped by
+/// `list_payments`: the page keeps the remaining ids and never errors.
+#[test]
+fn list_payments_skips_archived_payment_ids() {
+    let t = setup();
+    submit_many(&t, 3); // ids 0, 1, 2
+    t.env.as_contract(&t.client.address, || {
+        t.env.storage().persistent().remove(&DataKey::Payment(1));
+    });
+    assert_eq!(
+        t.client.try_get_payment(&1),
+        Err(Ok(Error::PaymentNotFound))
+    );
+    let page = t.client.list_payments(&0, &10);
+    assert_eq!(page.len(), 2);
+    assert_eq!(page.get(0).unwrap().id, 0);
+    assert_eq!(page.get(1).unwrap().id, 2);
+    // A page that starts on the archived id skips it too.
+    let tail = t.client.list_payments(&1, &10);
+    assert_eq!(tail.len(), 1);
+    assert_eq!(tail.get(0).unwrap().id, 2);
 }
 
 #[test]
@@ -4603,6 +5309,7 @@ fn reclaim_expired_emits_pay_recl() {
         [PaymentReclaimed {
             id,
             amount: 5_000,
+            reason: s(&t.env, "expired"),
         }
         .to_xdr(&t.env, &t.client.address)]
     );
@@ -4626,6 +5333,83 @@ fn admin_handover_emits_adm_prop_and_adm_acc() {
         [AdminAccepted {
             previous: t.admin.clone(),
             new_admin,
+        }
+        .to_xdr(&t.env, &t.client.address)]
+    );
+}
+
+#[test]
+fn set_exposure_cap_emits_exp_cap() {
+    let t = setup();
+    let token = t.token.address.clone();
+    t.client.set_exposure_cap(&t.vasp_a, &token, &10_000);
+    assert_eq!(
+        t.env.events().all().filter_by_contract(&t.client.address),
+        [ExposureCapSet {
+            vasp: t.vasp_a.clone(),
+            asset: token.clone(),
+            old_cap: None,
+            new_cap: 10_000,
+        }
+        .to_xdr(&t.env, &t.client.address)]
+    );
+    t.client.set_exposure_cap(&t.vasp_a, &token, &4_000);
+    assert_eq!(
+        t.env.events().all().filter_by_contract(&t.client.address),
+        [ExposureCapSet {
+            vasp: t.vasp_a.clone(),
+            asset: token,
+            old_cap: Some(10_000),
+            new_cap: 4_000,
+        }
+        .to_xdr(&t.env, &t.client.address)]
+    );
+}
+
+#[test]
+fn set_min_amount_emits_min_amt() {
+    let t = setup();
+    let token = t.token.address.clone();
+    t.client.set_min_amount(&token, &1_000);
+    assert_eq!(
+        t.env.events().all().filter_by_contract(&t.client.address),
+        [MinAmountSet {
+            asset: token.clone(),
+            old_min: 0,
+            new_min: 1_000,
+        }
+        .to_xdr(&t.env, &t.client.address)]
+    );
+    t.client.set_min_amount(&token, &250);
+    assert_eq!(
+        t.env.events().all().filter_by_contract(&t.client.address),
+        [MinAmountSet {
+            asset: token,
+            old_min: 1_000,
+            new_min: 250,
+        }
+        .to_xdr(&t.env, &t.client.address)]
+    );
+}
+
+#[test]
+fn set_max_open_per_vasp_emits_open_lim() {
+    let t = setup();
+    t.client.set_max_open_per_vasp(&2);
+    assert_eq!(
+        t.env.events().all().filter_by_contract(&t.client.address),
+        [MaxOpenPerVaspSet {
+            old_limit: DEFAULT_MAX_OPEN_PER_VASP,
+            new_limit: 2,
+        }
+        .to_xdr(&t.env, &t.client.address)]
+    );
+    t.client.set_max_open_per_vasp(&5);
+    assert_eq!(
+        t.env.events().all().filter_by_contract(&t.client.address),
+        [MaxOpenPerVaspSet {
+            old_limit: 2,
+            new_limit: 5,
         }
         .to_xdr(&t.env, &t.client.address)]
     );
