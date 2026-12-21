@@ -59,3 +59,13 @@ test('home card links have their heading as the accessible name', async ({ page 
     await expect(icon).toHaveAttribute('aria-hidden', 'true')
   }
 })
+
+test('skip link moves keyboard users to the main content', async ({ page }) => {
+  await page.goto('/')
+  await page.keyboard.press('Tab')
+  const skipLink = page.getByRole('link', { name: /skip to content/i })
+  await expect(skipLink).toBeFocused()
+  await expect(skipLink).toHaveAttribute('href', '#main')
+  await page.keyboard.press('Enter')
+  await expect(page.locator('#main')).toBeFocused()
+})
