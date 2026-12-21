@@ -87,4 +87,19 @@ describe('indexAuditEventBatch cursor checkpoints', () => {
     expect(requests.map(request => request.cursor)).toEqual([undefined, 'more-events', 'finished'])
     expect(store.savePage).toHaveBeenCalledTimes(3)
   })
+
+  it('reports the ledger lag remaining after a bounded indexing run', async () => {
+    const store = {
+      getCursor: vi.fn(async () => ({ lastLedger: 150_000, rpcCursor: null })),
+      savePage: vi.fn(async () => undefined),
+    }
+    const { server } = fakeServer([
+      { events: Array.from({ length: 1000 }, (_, i) => rpcEvent(`bounded-${i}`, 150_000)), cursor: 'next-page' },
+    ])
+
+    const result = await indexAuditEventBatch(server, 'CONTRACT', 200_000, store, 1)
+
+    expect(result).toMatchObject({ lastLedger: 150_000, caughtUp: false })
+    expect(200_000 - result.lastLedger).toBe(50_000)
+  })
 })
