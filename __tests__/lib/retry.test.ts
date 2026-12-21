@@ -69,4 +69,13 @@ describe('isTransientError', () => {
   it('does not match contract or validation errors', () => {
     expect(isTransientError(new Error('VaspNotActive'))).toBe(false)
   })
+
+  it('does not classify a contract error as transient just because its message mentions a timeout', () => {
+    expect(isTransientError(new Error('Contract rejected: timeout policy exceeded'))).toBe(false)
+  })
+
+  it('recognizes transient errors by status and error type even when wording varies', () => {
+    expect(isTransientError(Object.assign(new Error('gateway unavailable'), { status: 503 }))).toBe(true)
+    expect(isTransientError(Object.assign(new Error('request interrupted'), { name: 'TimeoutError' }))).toBe(true)
+  })
 })
