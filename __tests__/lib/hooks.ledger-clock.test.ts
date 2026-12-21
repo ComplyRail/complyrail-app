@@ -33,4 +33,14 @@ describe('useLedgerClock', () => {
     expect(result.current.source).toBe('browser')
     expect(Math.abs(result.current.now - nowSec())).toBeLessThan(5)
   })
+
+  it('uses the midpoint of the request when compensating for RPC latency', async () => {
+    const start = 1_700_000_000_000
+    vi.spyOn(Date, 'now').mockReturnValueOnce(start).mockReturnValue(start + 10_000)
+    vi.mocked(api.getLedgerTime).mockResolvedValue(start / 1000 + 105)
+    const { result } = renderHook(() => useLedgerClock())
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    expect(result.current.now).toBeCloseTo(start / 1000 + 105, 1)
+    vi.restoreAllMocks()
+  })
 })
