@@ -49,6 +49,25 @@ Create a Turso database and token, then add all three server-only variables abov
 
 To run the indexer manually, send a GET request to `/api/audit/index` with `Authorization: Bearer <CRON_SECRET>`. The endpoint rejects requests without the configured secret.
 
+## Content-Security-Policy (static export)
+
+The static GitHub Pages export has no server to set response headers, so the dashboard ships its policy as a `<meta http-equiv="Content-Security-Policy">` tag rendered by `app/layout.tsx` from `buildCsp()` in `lib/csp.ts`. Every exported page carries the same policy:
+
+| Directive | Value |
+|---|---|
+| `default-src` | `'self'` |
+| `script-src` | `'self'`, the RPC origin (`NEXT_PUBLIC_RPC_URL`, default `https://soroban-testnet.stellar.org`), and the wallet module origins (`albedo.link`, `xbull.app`, `wallet.xbull.app`, `rabet.io`, `lobstr.co`, `wallet.lobstr.co`, `hana.onekey.so`) |
+| `connect-src` | `'self'`, the RPC origin over `https` and `wss`, and the same wallet origins |
+| `style-src` | `'self' 'unsafe-inline'` (Next.js inlines the critical CSS and font-face rules) |
+| `img-src` / `font-src` | `'self' data:` |
+| `frame-src` | `'self'`, `https://albedo.link`, `https://wallet.xbull.app` |
+| `object-src` | `'none'` |
+| `base-uri` / `form-action` | `'self'` |
+
+The RPC origin is read at build time from `NEXT_PUBLIC_RPC_URL`, so pointing the dashboard at a different RPC host only requires rebuilding with that variable set — no code change. Wallet extensions inject their own scripts and open a `postMessage` channel, which is why their origins are listed in `script-src` and `connect-src`; a wallet that is not in the list must be added to `WALLET_ORIGINS` in `lib/csp.ts` (or passed as `extraOrigins`).
+
+After changing the policy, verify in a browser that the wallet connects and that a signed write (for example registering a VASP) still succeeds, and check the console for CSP violations.
+
 ## 3. Demo data (optional)
 
 **Actions → Seed testnet demo data** runs a full flow against the deployed contract:
