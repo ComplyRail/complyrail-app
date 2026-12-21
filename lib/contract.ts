@@ -113,6 +113,9 @@ const EVENT_LABELS: Record<AuditEventType, string> = {
   vasp_reg: 'VASP registered',
   vasp_upd: 'VASP updated',
   thr_set: 'Threshold set',
+  exp_cap: 'Exposure cap set',
+  min_amt: 'Minimum amount set',
+  open_lim: 'Open payment limit set',
   admin_chg: 'Admin transferred',
   adm_prop: 'Admin proposed',
   adm_acc: 'Admin accepted',
@@ -157,6 +160,18 @@ export function mapEvent(e: {
     } else {
       delete details.previous
     }
+  }
+  if (type === 'exp_cap') {
+    if (details.new_cap) details.new_cap = fromUnits(details.new_cap)
+    if (details.old_cap) {
+      details.old_cap = fromUnits(details.old_cap)
+    } else {
+      delete details.old_cap
+    }
+  }
+  if (type === 'min_amt') {
+    if (details.new_min) details.new_min = fromUnits(details.new_min)
+    if (details.old_min) details.old_min = fromUnits(details.old_min)
   }
   return {
     id: e.id,

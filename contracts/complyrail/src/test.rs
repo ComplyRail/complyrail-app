@@ -2300,6 +2300,60 @@ fn rotate_key_requires_admin_auth() {
     client.rotate_vasp_key(&Address::generate(&env), &key(&env, 5));
 }
 
+// ----- weak X25519 keys (#214) ---------------------------------------------
+
+fn low_order_key(env: &Env, index: usize) -> BytesN<32> {
+    BytesN::from_array(env, &LOW_ORDER_X25519[index])
+}
+
+#[test]
+fn register_vasp_rejects_all_zero_key() {
+    let t = setup();
+    let who = Address::generate(&t.env);
+    let r = t.client.try_register_vasp(
+        &who,
+        &s(&t.env, "Zero Key"),
+        &s(&t.env, "US"),
+        &key(&t.env, 0),
+        &None,
+    );
+    assert_eq!(r, Err(Ok(Error::InvalidInput)));
+}
+
+#[test]
+fn register_vasp_rejects_low_order_keys() {
+    let t = setup();
+    for i in 1..LOW_ORDER_X25519.len() {
+        let who = Address::generate(&t.env);
+        let r = t.client.try_register_vasp(
+            &who,
+            &s(&t.env, "Low Order"),
+            &s(&t.env, "US"),
+            &low_order_key(&t.env, i),
+            &None,
+        );
+        assert_eq!(r, Err(Ok(Error::InvalidInput)));
+    }
+}
+
+#[test]
+fn rotate_vasp_key_rejects_all_zero_key() {
+    let t = setup();
+    let r = t.client.try_rotate_vasp_key(&t.vasp_a, &key(&t.env, 0));
+    assert_eq!(r, Err(Ok(Error::InvalidInput)));
+}
+
+#[test]
+fn rotate_vasp_key_rejects_low_order_keys() {
+    let t = setup();
+    for i in 1..LOW_ORDER_X25519.len() {
+        let r = t
+            .client
+            .try_rotate_vasp_key(&t.vasp_a, &low_order_key(&t.env, i));
+        assert_eq!(r, Err(Ok(Error::InvalidInput)));
+    }
+}
+
 // ----- metadata updates (#47) ----------------------------------------------
 
 #[test]
@@ -4423,6 +4477,83 @@ fn admin_handover_emits_adm_prop_and_adm_acc() {
         [AdminAccepted {
             previous: t.admin.clone(),
             new_admin,
+        }
+        .to_xdr(&t.env, &t.client.address)]
+    );
+}
+
+#[test]
+fn set_exposure_cap_emits_exp_cap() {
+    let t = setup();
+    let token = t.token.address.clone();
+    t.client.set_exposure_cap(&t.vasp_a, &token, &10_000);
+    assert_eq!(
+        t.env.events().all().filter_by_contract(&t.client.address),
+        [ExposureCapSet {
+            vasp: t.vasp_a.clone(),
+            asset: token.clone(),
+            old_cap: None,
+            new_cap: 10_000,
+        }
+        .to_xdr(&t.env, &t.client.address)]
+    );
+    t.client.set_exposure_cap(&t.vasp_a, &token, &4_000);
+    assert_eq!(
+        t.env.events().all().filter_by_contract(&t.client.address),
+        [ExposureCapSet {
+            vasp: t.vasp_a.clone(),
+            asset: token,
+            old_cap: Some(10_000),
+            new_cap: 4_000,
+        }
+        .to_xdr(&t.env, &t.client.address)]
+    );
+}
+
+#[test]
+fn set_min_amount_emits_min_amt() {
+    let t = setup();
+    let token = t.token.address.clone();
+    t.client.set_min_amount(&token, &1_000);
+    assert_eq!(
+        t.env.events().all().filter_by_contract(&t.client.address),
+        [MinAmountSet {
+            asset: token.clone(),
+            old_min: 0,
+            new_min: 1_000,
+        }
+        .to_xdr(&t.env, &t.client.address)]
+    );
+    t.client.set_min_amount(&token, &250);
+    assert_eq!(
+        t.env.events().all().filter_by_contract(&t.client.address),
+        [MinAmountSet {
+            asset: token,
+            old_min: 1_000,
+            new_min: 250,
+        }
+        .to_xdr(&t.env, &t.client.address)]
+    );
+}
+
+#[test]
+fn set_max_open_per_vasp_emits_open_lim() {
+    let t = setup();
+    t.client.set_max_open_per_vasp(&2);
+    assert_eq!(
+        t.env.events().all().filter_by_contract(&t.client.address),
+        [MaxOpenPerVaspSet {
+            old_limit: DEFAULT_MAX_OPEN_PER_VASP,
+            new_limit: 2,
+        }
+        .to_xdr(&t.env, &t.client.address)]
+    );
+    t.client.set_max_open_per_vasp(&5);
+    assert_eq!(
+        t.env.events().all().filter_by_contract(&t.client.address),
+        [MaxOpenPerVaspSet {
+            old_limit: 2,
+            new_limit: 5,
         }
         .to_xdr(&t.env, &t.client.address)]
     );

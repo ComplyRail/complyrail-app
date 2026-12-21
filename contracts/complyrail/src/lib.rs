@@ -21,8 +21,8 @@
 //! sets Travel Rule thresholds, so one compromised key cannot do both.
 //!
 //! Every state change emits an event whose topic matches the dashboard's
-//! audit log types (`vasp_reg`, `vasp_upd`, `thr_set`, `admin_chg`, `pay_sub`,
-//! `att_sub`, `pay_rel`, `pay_rej`, `pay_canc`, `pay_recl`).
+//! audit log types (`vasp_reg`, `vasp_upd`, `thr_set`, `exp_cap`, `min_amt`, `open_lim`, `admin_chg`,
+//! `pay_sub`, `att_sub`, `pay_rel`, `pay_rej`, `pay_canc`, `pay_recl`).
 
 use soroban_sdk::{
     contract, contracterror, contractevent, contractimpl, contracttype, panic_with_error, token, Address,
@@ -371,6 +371,54 @@ fn load_vasp(env: &Env, addr: &Address) -> Result<VaspEntry, Error> {
         .ok_or(Error::VaspNotFound)?;
     bump_persistent(env, &key);
     Ok(v)
+}
+
+/// X25519 low-order points: every value whose scalar multiplication yields the
+/// identity, so a shared secret with them is all zeros. Includes the all-zero
+/// key and the canonical small-order points (order 1, 2, 4 and 8).
+const LOW_ORDER_X25519: [[u8; 32]; 7] = [
+    [0u8; 32],
+    [
+        1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0,
+    ],
+    [
+        0xe0, 0xeb, 0x7a, 0x7c, 0x3b, 0x41, 0xb8, 0xae, 0x16, 0x56, 0xe3, 0xfa, 0xf1, 0x9f, 0xc4,
+        0x6a, 0xda, 0x09, 0x8d, 0xeb, 0x9c, 0x32, 0xb1, 0xfd, 0x86, 0x62, 0x05, 0x16, 0x5f, 0x49,
+        0xb8, 0x00,
+    ],
+    [
+        0x5f, 0x9c, 0x95, 0xbc, 0xa3, 0x50, 0x8c, 0x24, 0xb1, 0xd0, 0xb1, 0x55, 0x9c, 0x83, 0xef,
+        0x5b, 0x04, 0x44, 0x5c, 0xc4, 0x58, 0x1c, 0x8e, 0x86, 0xd8, 0x22, 0x4e, 0xdd, 0xd0, 0x9f,
+        0x11, 0x57,
+    ],
+    [
+        0xec, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        0xff, 0x7f,
+    ],
+    [
+        0xed, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        0xff, 0x7f,
+    ],
+    [
+        0xee, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        0xff, 0x7f,
+    ],
+];
+
+/// Reject an all-zero or low-order X25519 public key: encrypting to it would
+/// produce an all-zero shared secret that anyone can derive.
+fn validate_public_key(key: &BytesN<32>) -> Result<(), Error> {
+    let bytes = key.to_array();
+    for bad in LOW_ORDER_X25519.iter() {
+        if bytes == *bad {
+            return Err(Error::InvalidInput);
+        }
+    }
+    Ok(())
 }
 
 /// sha256 of a 32-byte public key, as emitted in `VaspKeyRotated`.
@@ -777,6 +825,35 @@ pub struct ThresholdSet {
     pub removed: bool,
 }
 
+#[contractevent(topics = ["exp_cap"])]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ExposureCapSet {
+    #[topic]
+    pub vasp: Address,
+    pub asset: Address,
+    pub old_cap: Option<i128>,
+    pub new_cap: i128,
+}
+
+#[contractevent(topics = ["min_amt"])]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MinAmountSet {
+    #[topic]
+    pub asset: Address,
+    pub old_min: i128,
+    pub new_min: i128,
+}
+
+/// Emitted when the admin changes the maximum number of open (held) payments
+/// one originating VASP may have. Carries both limits so the audit log shows
+/// the exact change.
+#[contractevent(topics = ["open_lim"])]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MaxOpenPerVaspSet {
+    pub old_limit: u32,
+    pub new_limit: u32,
+}
+
 #[contractevent(topics = ["admin_chg"])]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AdminChanged {
@@ -1038,6 +1115,7 @@ impl ComplyRail {
         let jurisdiction =
             normalise_jurisdiction(&env, &jurisdiction).ok_or(Error::UnknownJurisdiction)?;
         require_future_expiry(&env, expires_at)?;
+        validate_public_key(&public_key)?;
         if env
             .storage()
             .persistent()
@@ -1130,6 +1208,7 @@ impl ComplyRail {
     /// keep their from/to VASP addresses, amounts, status and attestation.
     pub fn rotate_vasp_key(env: Env, address: Address, new_key: BytesN<32>) -> Result<(), Error> {
         require_admin(&env)?;
+        validate_public_key(&new_key)?;
         let mut v = load_vasp(&env, &address)?;
         let old_key_hash = key_hash(&env, &v.public_key);
         let new_key_hash = key_hash(&env, &new_key);
@@ -1326,9 +1405,17 @@ impl ComplyRail {
         if amount < 0 {
             return Err(Error::InvalidAmount);
         }
-        let key = DataKey::ExposureCap(vasp, asset);
+        let key = DataKey::ExposureCap(vasp.clone(), asset.clone());
+        let old_cap: Option<i128> = env.storage().persistent().get(&key);
         env.storage().persistent().set(&key, &amount);
         bump_persistent(&env, &key);
+        ExposureCapSet {
+            vasp,
+            asset,
+            old_cap,
+            new_cap: amount,
+        }
+        .publish(&env);
         Ok(())
     }
 
@@ -1339,9 +1426,16 @@ impl ComplyRail {
         if amount < 0 {
             return Err(Error::InvalidAmount);
         }
-        let key = DataKey::MinAmount(asset);
+        let key = DataKey::MinAmount(asset.clone());
+        let old_min: i128 = env.storage().persistent().get(&key).unwrap_or(0);
         env.storage().persistent().set(&key, &amount);
         bump_persistent(&env, &key);
+        MinAmountSet {
+            asset,
+            old_min,
+            new_min: amount,
+        }
+        .publish(&env);
         Ok(())
     }
 
@@ -1374,10 +1468,16 @@ impl ComplyRail {
         if limit == 0 {
             return Err(Error::InvalidLimit);
         }
+        let old_limit = max_open_per_vasp(&env);
         env.storage()
             .instance()
             .set(&DataKey::MaxOpenPerVasp, &limit);
         bump_instance(&env);
+        MaxOpenPerVaspSet {
+            old_limit,
+            new_limit: limit,
+        }
+        .publish(&env);
         Ok(())
     }
 
