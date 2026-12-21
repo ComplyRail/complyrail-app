@@ -102,4 +102,15 @@ describe('indexAuditEventBatch cursor checkpoints', () => {
     expect(result).toMatchObject({ lastLedger: 150_000, caughtUp: false })
     expect(200_000 - result.lastLedger).toBe(50_000)
   })
+
+  it('keeps the previous successful checkpoint when an indexing request fails', async () => {
+    const store = {
+      getCursor: vi.fn(async () => ({ lastLedger: 199_000, rpcCursor: null })),
+      savePage: vi.fn(async () => undefined),
+    }
+    const server = { getEvents: vi.fn(async () => { throw new Error('RPC unavailable') }) } as never
+
+    await expect(indexAuditEventBatch(server, 'CONTRACT', 200_000, store)).rejects.toThrow('RPC unavailable')
+    expect(store.savePage).not.toHaveBeenCalled()
+  })
 })
