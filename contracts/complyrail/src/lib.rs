@@ -1748,6 +1748,9 @@ impl ComplyRail {
         let mut p = load_payment(&env, payment_id)?;
         p.from_vasp.require_auth();
         require_open(&p)?;
+        if env.ledger().timestamp() >= p.expires_at {
+            return Err(Error::PaymentExpired);
+        }
         if p.acknowledged_at.is_some() {
             return Err(Error::AlreadyAcknowledged);
         }
@@ -1785,6 +1788,11 @@ impl ComplyRail {
             return Err(Error::AlreadyAcknowledged);
         }
         let now = env.ledger().timestamp();
+        // The acknowledgement window closes exactly at `expires_at`; from that
+        // ledger on only `reclaim_expired` can settle the payment.
+        if now >= p.expires_at {
+            return Err(Error::PaymentExpired);
+        }
         p.acknowledged_at = Some(now);
         save_payment(&env, &p);
         AttestationAcknowledged {
@@ -1934,7 +1942,7 @@ impl ComplyRail {
     pub fn reclaim_inactive(env: Env, payment_id: u64) -> Result<(), Error> {
         let mut p = load_payment(&env, payment_id)?;
         p.from_vasp.require_auth();
-        require_pending(&p)?;
+        require_open(&p)?;
         let receiver = load_vasp(&env, &p.to_vasp)?;
         if vasp_is_active(&env, &receiver) {
             return Err(Error::ReceiverStillActive);

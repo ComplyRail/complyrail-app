@@ -883,6 +883,33 @@ fn above_threshold_full_flow() {
 }
 
 #[test]
+fn acknowledge_rejected_at_and_after_expiry() {
+    let t = setup();
+    let id = t.client.submit_payment(
+        &t.vasp_a,
+        &t.vasp_b,
+        &t.beneficiary,
+        &t.token.address,
+        &5_000, &None,
+);
+    t.client
+        .submit_attestation(&id, &key(&t.env, 7), &s(&t.env, "IVMS101.2023"));
+    // exactly at `expires_at` the window is already closed
+    t.env.ledger().set_timestamp(1_000 + DEFAULT_PAYMENT_TTL);
+    assert_eq!(
+        t.client.try_acknowledge_attestation(&id),
+        Err(Ok(Error::PaymentExpired))
+    );
+    // and it stays closed afterwards
+    t.env.ledger().set_timestamp(1_000 + DEFAULT_PAYMENT_TTL + 1);
+    assert_eq!(
+        t.client.try_acknowledge_attestation(&id),
+        Err(Ok(Error::PaymentExpired))
+    );
+    assert!(t.client.get_payment(&id).acknowledged_at.is_none());
+}
+
+#[test]
 fn acknowledge_requires_attestation_and_beneficiary_auth() {
     let t = setup();
     let id = t.client.submit_payment(
@@ -997,6 +1024,26 @@ fn amend_is_blocked_after_acknowledgement() {
         Err(Ok(Error::AlreadyAcknowledged))
     );
     // the acknowledged hash is unchanged
+    assert_eq!(
+        t.client.get_payment(&id).attestation_hash,
+        Some(key(&t.env, 7))
+    );
+}
+
+#[test]
+fn amend_at_expiry_is_refused() {
+    let t = setup();
+    let id = submit_held(&t);
+    t.client
+        .submit_attestation(&id, &key(&t.env, 7), &s(&t.env, "IVMS101.2023"));
+    let expires_at = t.client.get_payment(&id).expires_at;
+    t.env.ledger().set_timestamp(expires_at);
+    assert_eq!(
+        t.client
+            .try_amend_attestation(&id, &key(&t.env, 9), &s(&t.env, "IVMS101.2025")),
+        Err(Ok(Error::PaymentExpired))
+    );
+    // the original attestation is unchanged
     assert_eq!(
         t.client.get_payment(&id).attestation_hash,
         Some(key(&t.env, 7))
@@ -2538,6 +2585,31 @@ fn reclaim_inactive_rejected_while_receiver_active() {
     let r = t.client.try_reclaim_inactive(&id);
     assert_eq!(r, Err(Ok(Error::ReceiverStillActive)));
     assert_eq!(t.client.get_payment(&id).status, PaymentStatus::Pending);
+}
+
+#[test]
+fn originator_reclaims_queried_payment_when_receiver_suspended() {
+    let t = setup();
+    let id = t.client.submit_payment(
+        &t.vasp_a,
+        &t.vasp_b,
+        &t.beneficiary,
+        &t.token.address,
+        &5_000, &None,
+);
+    t.client
+        .submit_attestation(&id, &key(&t.env, 7), &s(&t.env, "IVMS101.2023"));
+    t.client
+        .query_payment(&id, &s(&t.env, "originator name missing"));
+    assert_eq!(t.client.get_payment(&id).status, PaymentStatus::Queried);
+    t.client
+        .set_vasp_status(&t.vasp_b, &VaspStatus::Suspended, &s(&t.env, "test reason"));
+
+    t.client.reclaim_inactive(&id);
+
+    assert_eq!(t.client.get_payment(&id).status, PaymentStatus::Reclaimed);
+    assert_eq!(t.token.balance(&t.vasp_a), 1_000_000);
+    assert_eq!(t.token.balance(&t.beneficiary), 0);
 }
 
 #[test]

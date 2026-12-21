@@ -1,0 +1,12 @@
+# Default owners for everything in the repo.
+* @emmamarkpius
+
+# Smart contract and its deployment tooling.
+/contracts/ @emmamarkpius
+
+# CI/CD workflows.
+/.github/workflows/ @emmamarkpius
+
+# Contract client and wallet signing helpers.
+/lib/contract.ts @emmamarkpius
+/lib/wallet.ts @emmamarkpius

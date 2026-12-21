@@ -47,6 +47,7 @@ originator VASP                     contract                      beneficiary VA
 | `release_payment(id, caller)` | to_vasp or admin | requires attestation if over threshold; only before `expires_at` |
 | `reject_payment(id, caller, reason, evidence_hash?)` | to_vasp or admin | refunds originator; `reason` must not be empty or whitespace-only (`InvalidInput`), max 256 bytes; `evidence_hash` is the sha256 of the off-chain evidence document (UTF-8 JSON), emitted in `pay_rej` |
 | `reclaim_expired(id)` | from_vasp | only after `expires_at` |
+| `reclaim_inactive(id)` | from_vasp | before `expires_at`, only when the receiving VASP is inactive; works for `Pending` and `Queried` payments |
 | `get_payment`, `payment_count` | – | read |
 | `list_payments(start, limit)` | – | ids `start..start+limit`, ascending; `limit` capped at 100 |
 | `list_payments_by_vasp(vasp, start, limit)` | – | that VASP's payments (as originator or beneficiary), in submission order; same cap (100) |
@@ -61,6 +62,8 @@ A held payment has one window per party, and they never overlap:
 | `now >= expires_at` | `PaymentExpired` (no grace period) | allowed (originator) |
 
 The boundary is inclusive for reclaim: at exactly `expires_at` the originator can reclaim and the beneficiary can no longer release. Whichever transaction lands first can therefore never race the other.
+
+`reclaim_inactive(id)` lets the originating VASP reclaim immediately, before `expires_at`, when the receiving VASP is no longer active (revoked, suspended or expired). It applies to any open payment — `Pending` or `Queried` — so a payment the beneficiary has queried can still be reclaimed once the receiver goes inactive. Release and reject remain limited to `Pending`.
 
 ### Storage lifetime (escrow must not be archived)
 
