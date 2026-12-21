@@ -69,3 +69,10 @@ test('skip link moves keyboard users to the main content', async ({ page }) => {
   await page.keyboard.press('Enter')
   await expect(page.locator('#main')).toBeFocused()
 })
+
+test('each route exposes a page-specific document title', async ({ page }) => {
+  for (const route of ROUTES) {
+    await page.goto(route.path)
+    await expect(page).toHaveTitle(new RegExp(route.heading.source, 'i'))
+  }
+})
