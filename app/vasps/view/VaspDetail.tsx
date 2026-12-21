@@ -81,7 +81,15 @@ export function VaspDetail({ address }: { address: string }) {
     )
   }
 
-  if (error || !vasp) {
+  if (error) {
+    return (
+      <Shell>
+        <p role="alert" className="text-center text-red-600">Unable to load VASP {formatAddress(address)}: {error}</p>
+      </Shell>
+    )
+  }
+
+  if (!vasp) {
     return (
       <Shell>
         <p className="text-center text-red-600">VASP {formatAddress(address)} not found.</p>
