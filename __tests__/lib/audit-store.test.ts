@@ -43,4 +43,21 @@ describe('auditStore', () => {
       await db.close()
     }
   })
+
+  it('keeps an abandoned indexer lock for no more than the cron function timeout', async () => {
+    const db = createClient({ url: 'file::memory:' })
+    const store = createAuditStore(() => db)
+
+    try {
+      const startedAt = Date.now()
+      expect(await store.acquireLock('CONTRACT', 'abandoned-run')).toBe(true)
+      expect(await store.acquireLock('CONTRACT', 'next-run')).toBe(false)
+
+      await new Promise(resolve => setTimeout(resolve, 60_100 - (Date.now() - startedAt)))
+
+      expect(await store.acquireLock('CONTRACT', 'next-run')).toBe(true)
+    } finally {
+      await db.close()
+    }
+  }, 65_000)
 })
