@@ -1788,6 +1788,60 @@ fn attest_at_expiry_is_refused_and_payment_stays_pending() {
 }
 
 #[test]
+fn acknowledge_at_expiry_is_refused_and_emits_no_ack_event() {
+    let t = setup();
+    let id = submit_held(&t);
+    t.client
+        .submit_attestation(&id, &key(&t.env, 7), &s(&t.env, "IVMS101.2023"));
+    let expires_at = t.client.get_payment(&id).expires_at;
+    t.env.ledger().set_timestamp(expires_at);
+
+    assert_eq!(
+        t.client.try_acknowledge_attestation(&id),
+        Err(Ok(Error::PaymentExpired))
+    );
+    // capture events of the failed call before any further contract call
+    let events = t.env.events().all();
+    let contract = t.client.address.clone();
+    let ack = AttestationAcknowledged {
+        id,
+        at: expires_at,
+    };
+    assert!(!events.events().contains(&ack.to_xdr(&t.env, &contract)));
+
+    let p = t.client.get_payment(&id);
+    assert_eq!(p.status, PaymentStatus::Pending);
+    assert_eq!(p.acknowledged_at, None);
+}
+
+#[test]
+fn acknowledge_after_expiry_is_refused_and_emits_no_ack_event() {
+    let t = setup();
+    let id = submit_held(&t);
+    t.client
+        .submit_attestation(&id, &key(&t.env, 7), &s(&t.env, "IVMS101.2023"));
+    let expires_at = t.client.get_payment(&id).expires_at;
+    t.env.ledger().set_timestamp(expires_at + 1);
+
+    assert_eq!(
+        t.client.try_acknowledge_attestation(&id),
+        Err(Ok(Error::PaymentExpired))
+    );
+    // capture events of the failed call before any further contract call
+    let events = t.env.events().all();
+    let contract = t.client.address.clone();
+    let ack = AttestationAcknowledged {
+        id,
+        at: expires_at + 1,
+    };
+    assert!(!events.events().contains(&ack.to_xdr(&t.env, &contract)));
+
+    let p = t.client.get_payment(&id);
+    assert_eq!(p.status, PaymentStatus::Pending);
+    assert_eq!(p.acknowledged_at, None);
+}
+
+#[test]
 fn attest_then_expire_reclaims_and_blocks_release() {
     let t = setup();
     let id = submit_held(&t);
@@ -2751,6 +2805,67 @@ fn originator_reclaims_queried_payment_when_receiver_suspended() {
     assert_eq!(t.client.get_payment(&id).status, PaymentStatus::Reclaimed);
     assert_eq!(t.token.balance(&t.vasp_a), 1_000_000);
     assert_eq!(t.token.balance(&t.beneficiary), 0);
+}
+
+#[test]
+fn reclaim_inactive_rejected_while_payment_released() {
+    let t = setup();
+    let id = t.client.submit_payment(
+        &t.vasp_a,
+        &t.vasp_b,
+        &t.beneficiary,
+        &t.token.address,
+        &5_000, &None,
+);
+    t.client
+        .submit_attestation(&id, &key(&t.env, 7), &s(&t.env, "IVMS101.2023"));
+    t.client.acknowledge_attestation(&id);
+    t.client.release_payment(&id, &t.vasp_b);
+    t.client.set_vasp_status(&t.vasp_b, &VaspStatus::Revoked, &s(&t.env, "test reason"));
+
+    let r = t.client.try_reclaim_inactive(&id);
+    assert_eq!(r, Err(Ok(Error::PaymentNotPending)));
+    assert_eq!(t.client.get_payment(&id).status, PaymentStatus::Released);
+    assert_eq!(t.token.balance(&t.beneficiary), 5_000);
+}
+
+#[test]
+fn reclaim_inactive_rejected_while_payment_rejected() {
+    let t = setup();
+    let id = t.client.submit_payment(
+        &t.vasp_a,
+        &t.vasp_b,
+        &t.beneficiary,
+        &t.token.address,
+        &5_000, &None,
+);
+    t.client
+        .reject_payment(&id, &t.vasp_b, &s(&t.env, "sanctions hit"), &None);
+    t.client.set_vasp_status(&t.vasp_b, &VaspStatus::Revoked, &s(&t.env, "test reason"));
+
+    let r = t.client.try_reclaim_inactive(&id);
+    assert_eq!(r, Err(Ok(Error::PaymentNotPending)));
+    assert_eq!(t.client.get_payment(&id).status, PaymentStatus::Rejected);
+    assert_eq!(t.token.balance(&t.vasp_a), 1_000_000);
+}
+
+#[test]
+fn reclaim_inactive_rejected_while_payment_cancelled() {
+    let t = setup();
+    let id = t.client.submit_payment(
+        &t.vasp_a,
+        &t.vasp_b,
+        &t.beneficiary,
+        &t.token.address,
+        &5_000, &None,
+);
+    t.client.cancel_payment(&id);
+    t.client.set_vasp_status(&t.vasp_b, &VaspStatus::Revoked, &s(&t.env, "test reason"));
+
+    let r = t.client.try_reclaim_inactive(&id);
+    assert_eq!(r, Err(Ok(Error::PaymentNotPending)));
+    assert_eq!(t.client.get_payment(&id).status, PaymentStatus::Cancelled);
+    assert_eq!(t.token.balance(&t.vasp_a), 1_000_000);
 }
 
 #[test]
@@ -4353,6 +4468,25 @@ fn attest_after_expiry_is_rejected_and_payment_stays_reclaimable() {
     // the originator can still reclaim the late payment cleanly
     t.client.reclaim_expired(&late);
     assert_eq!(t.client.get_payment(&late).status, PaymentStatus::Reclaimed);
+}
+
+#[test]
+fn amend_after_expiry_is_rejected() {
+    let t = setup();
+    let id = submit_held(&t);
+    t.client
+        .submit_attestation(&id, &key(&t.env, 7), &s(&t.env, "IVMS101.2023"));
+    let expires_at = t.client.get_payment(&id).expires_at;
+    t.env.ledger().set_timestamp(expires_at);
+
+    assert_eq!(
+        t.client
+            .try_amend_attestation(&id, &key(&t.env, 9), &s(&t.env, "IVMS101.2025")),
+        Err(Ok(Error::PaymentExpired))
+    );
+    let p = t.client.get_payment(&id);
+    assert_eq!(p.attestation_hash, Some(key(&t.env, 7)));
+    assert_eq!(p.status, PaymentStatus::Pending);
 }
 
 // ----- storage TTL: untouched payments must stay live until reclaim -------

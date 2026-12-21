@@ -33,6 +33,10 @@ use soroban_sdk::{
 mod jurisdictions;
 mod test;
 
+/// Semver of this contract build. Bump on every deployed change so clients
+/// can detect a mismatch with the version they expect.
+pub const CONTRACT_VERSION: &str = "0.1.0";
+
 /// Default time (seconds) a held payment may wait for release before the
 /// originator can reclaim it: 7 days.
 pub const DEFAULT_PAYMENT_TTL: u64 = 7 * 24 * 60 * 60;
@@ -1166,6 +1170,11 @@ impl ComplyRail {
             .ok_or(Error::NotInitialized)
     }
 
+    /// Semver of the deployed contract build, e.g. `"0.1.0"`.
+    pub fn version(env: Env) -> String {
+        String::from_str(&env, CONTRACT_VERSION)
+    }
+
     /// Step 1 of a handover: the current admin proposes `new_admin`. Replaces
     /// any earlier proposal and changes nothing until `accept_admin`.
     pub fn propose_admin(env: Env, new_admin: Address) -> Result<(), Error> {
@@ -1929,6 +1938,9 @@ impl ComplyRail {
         }
         if p.acknowledged_at.is_some() {
             return Err(Error::AlreadyAcknowledged);
+        }
+        if env.ledger().timestamp() >= p.expires_at {
+            return Err(Error::PaymentExpired);
         }
         let old_hash = p
             .attestation_hash
