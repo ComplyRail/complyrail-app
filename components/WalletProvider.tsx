@@ -3,6 +3,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { config } from '@/lib/config'
 import { clearClientCache, type Signer } from '@/lib/contract'
+import { clearRoleCache } from '@/lib/hooks'
 import { assertSignedTransactionSource } from '@/lib/wallet'
 import type { Networks } from '@creit.tech/stellar-wallets-kit/types'
 
@@ -122,6 +123,7 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
       /* storage unavailable */
     }
     clearClientCache()
+    clearRoleCache()
     setWalletId(undefined)
     setAddress(undefined)
   }, [])
