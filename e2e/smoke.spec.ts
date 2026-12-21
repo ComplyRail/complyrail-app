@@ -59,3 +59,14 @@ test('home card links have their heading as the accessible name', async ({ page 
     await expect(icon).toHaveAttribute('aria-hidden', 'true')
   }
 })
+
+test('the responsive table scroll region can be moved with the keyboard', async ({ page }) => {
+  await page.goto('/vasps/')
+  const scrollRegion = page.getByRole('region', { name: /vasp/i })
+
+  await expect(scrollRegion).toBeVisible()
+  await expect(scrollRegion).toHaveAttribute('tabindex', '0')
+  await scrollRegion.focus()
+  await page.keyboard.press('End')
+  await expect(scrollRegion).toBeFocused()
+})
