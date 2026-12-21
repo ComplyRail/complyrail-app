@@ -76,3 +76,10 @@ test('each route exposes a page-specific document title', async ({ page }) => {
     await expect(page).toHaveTitle(new RegExp(route.heading.source, 'i'))
   }
 })
+
+test('timestamps identify the time zone and expiry details show UTC ledger time', async ({ page }) => {
+  const payment = ROUTES.find(route => route.path === '/payments/view/?id=1')!
+  await page.goto(payment.path)
+  await expect(page.getByText(/\b(?:UTC|GMT|[A-Z]{2,5}[+-]?\d*)\b/).first()).toBeVisible()
+  await expect(page.getByText(/UTC.*(?:browser|local)|(?:browser|local).*UTC/i).first()).toBeVisible()
+})
