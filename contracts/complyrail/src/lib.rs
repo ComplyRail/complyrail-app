@@ -1077,6 +1077,8 @@ pub struct PaymentCancelled {
     pub id: u64,
     pub asset: Address,
     pub amount: i128,
+    /// Address that performed the cancellation (the originating VASP).
+    pub by: Address,
 }
 
 #[contractevent(topics = ["pay_recl"])]
@@ -1085,6 +1087,10 @@ pub struct PaymentReclaimed {
     #[topic]
     pub id: u64,
     pub amount: i128,
+    /// Why the payment was reclaimed: `"expired"` after `expires_at`, or
+    /// `"receiver_inactive"` for an early reclaim while the receiver is
+    /// revoked, suspended or expired.
+    pub reason: String,
 }
 
 // ---------------------------------------------------------------------------
@@ -1862,6 +1868,17 @@ impl ComplyRail {
         p.attested_at = Some(now);
         p.amended_at = Some(now);
         save_payment(&env, &p);
+        // The reverse lookup follows the current hash only: the superseded
+        // hash stops resolving, and the new hash is claimed if unowned.
+        let old_key = DataKey::AttestationOwner(old_hash.clone());
+        if env.storage().persistent().get(&old_key) == Some(payment_id) {
+            env.storage().persistent().remove(&old_key);
+        }
+        let new_key = DataKey::AttestationOwner(attestation_hash.clone());
+        if !env.storage().persistent().has(&new_key) {
+            env.storage().persistent().set(&new_key, &payment_id);
+            bump_persistent(&env, &new_key);
+        }
         AttestationAmended {
             id: payment_id,
             old_hash,
@@ -2029,6 +2046,7 @@ impl ComplyRail {
         PaymentReclaimed {
             id: payment_id,
             amount,
+            reason: String::from_str(&env, "expired"),
         }
         .publish(&env);
         Ok(())
@@ -2051,6 +2069,7 @@ impl ComplyRail {
         PaymentReclaimed {
             id: payment_id,
             amount,
+            reason: String::from_str(&env, "receiver_inactive"),
         }
         .publish(&env);
         Ok(())
@@ -2108,10 +2127,15 @@ impl ComplyRail {
     /// Originating VASP withdraws a held payment before any attestation was
     /// submitted. Funds return to the originator immediately, without waiting
     /// for the reclaim window.
+    ///
+    /// Allowed while `Pending` or `Queried`: a query is the beneficiary asking
+    /// for more information, and the originator may answer it by withdrawing
+    /// instead of amending. A payment that already carries an attestation
+    /// cannot be cancelled (see docs/queried-withdrawal.md).
     pub fn cancel_payment(env: Env, payment_id: u64) -> Result<(), Error> {
         let mut p = load_payment(&env, payment_id)?;
         p.from_vasp.require_auth();
-        require_pending(&p)?;
+        require_open(&p)?;
         if p.attestation_hash.is_some() {
             return Err(Error::AlreadyAttested);
         }
@@ -2122,6 +2146,7 @@ impl ComplyRail {
             id: payment_id,
             asset: p.asset.clone(),
             amount,
+            by: to.clone(),
         }
         .publish(&env);
         Ok(())
@@ -2143,8 +2168,9 @@ impl ComplyRail {
         vasp_payment_ids(&env, &vasp, start, end)
     }
 
-    /// The payment that first recorded `attestation_hash`, if any. Lets a VASP
-    /// that holds an IVMS101 payload find the payment it belongs to.
+    /// The payment whose *current* attestation hash is `attestation_hash`, if
+    /// any. Lets a VASP that holds an IVMS101 payload find the payment it
+    /// belongs to. A hash superseded by `amend_attestation` no longer resolves.
     pub fn find_payment_by_attestation(env: Env, attestation_hash: BytesN<32>) -> Option<u64> {
         let key = DataKey::AttestationOwner(attestation_hash);
         let id: Option<u64> = env.storage().persistent().get(&key);

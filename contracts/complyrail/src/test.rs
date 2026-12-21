@@ -1530,7 +1530,12 @@ fn reclaim_emits_reclaimed_event_not_rejected() {
     // Only this contract's events: the token contract emits its own transfer events.
     let contract_id = t.client.address.clone();
     let emitted = t.env.events().all().filter_by_contract(&contract_id);
-    let expected = PaymentReclaimed { id, amount: 5_000 }.to_xdr(&t.env, &contract_id);
+    let expected = PaymentReclaimed {
+        id,
+        amount: 5_000,
+        reason: s(&t.env, "expired"),
+    }
+    .to_xdr(&t.env, &contract_id);
     // The reclaim emits exactly one event, and it is pay_recl. No pay_rej, so the
     // audit log can't label a reclaimed payment as rejected.
     assert_eq!(emitted.events(), &[expected][..]);
@@ -2295,6 +2300,7 @@ fn expiry_reclaim_emits_pay_recl() {
         &PaymentReclaimed {
             id,
             amount: 5_000,
+            reason: s(&t.env, "expired"),
         },
     );
 }
@@ -3232,6 +3238,28 @@ fn find_payment_by_attestation_returns_owner() {
 }
 
 #[test]
+fn find_payment_by_attestation_follows_amendment() {
+    let t = setup();
+    let id = submit_held(&t);
+    t.client
+        .submit_attestation(&id, &key(&t.env, 7), &s(&t.env, "IVMS101.2023"));
+    assert_eq!(
+        t.client.find_payment_by_attestation(&key(&t.env, 7)),
+        Some(id)
+    );
+
+    t.client
+        .amend_attestation(&id, &key(&t.env, 9), &s(&t.env, "IVMS101.2025"));
+
+    // The superseded hash no longer resolves; the new hash resolves to the id.
+    assert_eq!(t.client.find_payment_by_attestation(&key(&t.env, 7)), None);
+    assert_eq!(
+        t.client.find_payment_by_attestation(&key(&t.env, 9)),
+        Some(id)
+    );
+}
+
+#[test]
 fn duplicate_attestation_hash_keeps_first_owner() {
     let t = setup();
     let first = submit_held(&t);
@@ -3335,6 +3363,51 @@ fn cancel_after_attestation_is_rejected() {
     t.client.acknowledge_attestation(&id);
     t.client.release_payment(&id, &t.vasp_b);
     assert_eq!(t.token.balance(&t.beneficiary), 5_000);
+}
+
+#[test]
+fn cancel_queried_payment_refunds_originator() {
+    let t = setup();
+    let id = submit_held(&t);
+    t.client
+        .query_payment(&id, &s(&t.env, "originator name missing"));
+    assert_eq!(t.client.get_payment(&id).status, PaymentStatus::Queried);
+
+    t.client.cancel_payment(&id);
+
+    let p = t.client.get_payment(&id);
+    assert_eq!(p.status, PaymentStatus::Cancelled);
+    assert_eq!(p.resolved_at, Some(1_000));
+    assert_eq!(t.token.balance(&t.vasp_a), 1_000_000);
+    assert_eq!(t.token.balance(&t.client.address), 0);
+    assert_eq!(t.token.balance(&t.beneficiary), 0);
+
+    // a cancelled queried payment cannot be resolved again
+    assert_eq!(
+        t.client.try_cancel_payment(&id),
+        Err(Ok(Error::PaymentNotPending))
+    );
+    assert_eq!(
+        t.client.try_release_payment(&id, &t.vasp_b),
+        Err(Ok(Error::PaymentNotPending))
+    );
+}
+
+#[test]
+fn cancel_queried_payment_after_attestation_is_rejected() {
+    let t = setup();
+    let id = submit_held(&t);
+    t.client
+        .submit_attestation(&id, &key(&t.env, 7), &s(&t.env, "IVMS101.2023"));
+    t.client
+        .query_payment(&id, &s(&t.env, "originator name missing"));
+
+    assert_eq!(
+        t.client.try_cancel_payment(&id),
+        Err(Ok(Error::AlreadyAttested))
+    );
+    assert_eq!(t.client.get_payment(&id).status, PaymentStatus::Queried);
+    assert_eq!(t.token.balance(&t.client.address), 5_000);
 }
 
 #[test]
@@ -3610,6 +3683,7 @@ fn reclaim_event_carries_amount() {
         &PaymentReclaimed {
             id,
             amount: 5_000,
+            reason: s(&t.env, "expired"),
         },
     ));
     assert_eq!(events_of(&t), expected);
@@ -3634,6 +3708,7 @@ fn cancel_event_carries_asset_and_amount() {
             id,
             asset: t.token.address.clone(),
             amount: 5_000,
+            by: t.vasp_a.clone(),
         },
     ));
     assert_eq!(events_of(&t), expected);
@@ -4453,6 +4528,7 @@ fn reject_and_reclaim_events_are_distinct() {
         &PaymentReclaimed {
             id: reclaimed,
             amount: 5_000,
+            reason: s(&t.env, "expired"),
         }
     ));
 }

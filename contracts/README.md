@@ -46,6 +46,7 @@ originator VASP                     contract                      beneficiary VA
 | `submit_attestation(id, hash, ivms_version)` | from_vasp | once per payment; only before `expires_at` |
 | `release_payment(id, caller)` | to_vasp or admin | requires attestation if over threshold; only before `expires_at` |
 | `reject_payment(id, caller, reason, evidence_hash?)` | to_vasp or admin | refunds originator; `reason` must not be empty or whitespace-only (`InvalidInput`), max 256 bytes; `evidence_hash` is the sha256 of the off-chain evidence document (UTF-8 JSON), emitted in `pay_rej` |
+| `cancel_payment(id)` | from_vasp | withdraws a held payment and refunds the originator immediately; allowed while `Pending` or `Queried`, but not once an attestation exists (`AlreadyAttested`). Emits `pay_canc` |
 | `reclaim_expired(id)` | from_vasp | only after `expires_at` |
 | `reclaim_inactive(id)` | from_vasp | before `expires_at`, only when the receiving VASP is inactive; works for `Pending` and `Queried` payments |
 | `get_payment`, `payment_count` | – | read |
@@ -89,7 +90,11 @@ Soroban archives a persistent entry once its TTL runs out, so an untouched held 
 
 The old fixed 30-day horizon was enough for the 7-day default, but any `payment_ttl` above 30 days let an untouched payment be archived before the originator could reclaim it. The contract instance (TTL config and VASP list) uses the same horizon so it never expires before the payments it governs. The horizon is still capped by the network's maximum entry TTL.
 
-Events use the same names as the dashboard's audit log: `vasp_reg`, `vasp_upd`, `thr_set`, `exp_cap`, `min_amt`, `open_lim`, `pay_sub`, `att_sub`, `pay_rel`, `pay_rej`, `pay_recl`.
+Events use the same names as the dashboard's audit log: `vasp_reg`, `vasp_upd`, `thr_set`, `exp_cap`, `min_amt`, `open_lim`, `pay_sub`, `att_sub`, `pay_rel`, `pay_rej`, `pay_canc`, `pay_recl`.
+
+### Withdrawing a `Queried` payment
+
+The originator may withdraw a payment the beneficiary has queried: `cancel_payment` accepts `Pending` and `Queried`, refunds the escrow immediately and emits `pay_canc`. A payment that already carries an attestation cannot be cancelled (`AlreadyAttested`) — the originator amends it instead. The reasoning is in [docs/queried-withdrawal.md](../docs/queried-withdrawal.md).
 
 ## Error codes
 
