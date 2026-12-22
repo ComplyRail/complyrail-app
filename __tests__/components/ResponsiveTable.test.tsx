@@ -41,6 +41,15 @@ describe('ResponsiveTable', () => {
     expect(container.querySelector('ul')).toHaveClass('md:hidden')
   })
 
+  it('exposes the wide table scroll region as a named keyboard focus target', () => {
+    const { container } = render(<ResponsiveTable rows={rows} columns={columns} rowKey={r => r.id} />)
+    const table = container.querySelector('table')!
+    const scrollRegion = table.parentElement!
+
+    expect(scrollRegion).toHaveAttribute('tabindex', '0')
+    expect(scrollRegion).toHaveAccessibleName()
+  })
+
   it('applies row classes to both views', () => {
     const { container } = render(
       <ResponsiveTable rows={rows} columns={columns} rowKey={r => r.id}
