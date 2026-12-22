@@ -170,3 +170,11 @@ describe('exceedsBalance', () => {
     expect(exceedsBalance(10n ** 18n, null)).toBe(false)
   })
 })
+
+
+describe('threshold amount bound wiring', () => {
+  it('uses a threshold-specific maximum equal to the contract i64 limit', async () => {
+    const { MAX_THRESHOLD } = await import('@/lib/format')
+    expect(MAX_THRESHOLD).toBe((1n << 63n) - 1n)
+  })
+})

@@ -21,3 +21,11 @@ describe('jurisdiction allowlist', () => {
     }
   })
 })
+
+
+describe('jurisdiction allowlist source', () => {
+  it('documents the Rust allowlist as mirrored by the UI module', () => {
+    expect(rustSource).toMatch(/lib\/jurisdictions\.ts/)
+    expect(rustSource).not.toMatch(/lib\/config\.ts/)
+  })
+})
