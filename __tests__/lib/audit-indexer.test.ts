@@ -66,4 +66,51 @@ describe('indexAuditEventBatch cursor checkpoints', () => {
     )
     expect(store.getCursor).not.toHaveBeenCalled()
   })
+
+  it('continues after a short page when the RPC supplies a pagination cursor', async () => {
+    let cursor: AuditIndexerCursor = { lastLedger: 0, rpcCursor: null }
+    const store = {
+      getCursor: vi.fn(async () => cursor),
+      savePage: vi.fn(async (_contractId: string, _events: unknown[], next: AuditIndexerCursor) => {
+        cursor = next
+      }),
+    }
+    const { server, requests } = fakeServer([
+      { events: [rpcEvent('short-first', 190_000)], cursor: 'more-events' },
+      { events: [rpcEvent('short-second', 190_001)], cursor: 'finished' },
+      { events: [], cursor: 'end-of-range' },
+    ])
+
+    const result = await indexAuditEventBatch(server, 'CONTRACT', 200_000, store)
+
+    expect(result).toMatchObject({ processedPages: 3, caughtUp: true, lastLedger: 200_000 })
+    expect(requests.map(request => request.cursor)).toEqual([undefined, 'more-events', 'finished'])
+    expect(store.savePage).toHaveBeenCalledTimes(3)
+  })
+
+  it('reports the ledger lag remaining after a bounded indexing run', async () => {
+    const store = {
+      getCursor: vi.fn(async () => ({ lastLedger: 150_000, rpcCursor: null })),
+      savePage: vi.fn(async () => undefined),
+    }
+    const { server } = fakeServer([
+      { events: Array.from({ length: 1000 }, (_, i) => rpcEvent(`bounded-${i}`, 150_000)), cursor: 'next-page' },
+    ])
+
+    const result = await indexAuditEventBatch(server, 'CONTRACT', 200_000, store, 1)
+
+    expect(result).toMatchObject({ lastLedger: 150_000, caughtUp: false })
+    expect(200_000 - result.lastLedger).toBe(50_000)
+  })
+
+  it('keeps the previous successful checkpoint when an indexing request fails', async () => {
+    const store = {
+      getCursor: vi.fn(async () => ({ lastLedger: 199_000, rpcCursor: null })),
+      savePage: vi.fn(async () => undefined),
+    }
+    const server = { getEvents: vi.fn(async () => { throw new Error('RPC unavailable') }) } as never
+
+    await expect(indexAuditEventBatch(server, 'CONTRACT', 200_000, store)).rejects.toThrow('RPC unavailable')
+    expect(store.savePage).not.toHaveBeenCalled()
+  })
 })
