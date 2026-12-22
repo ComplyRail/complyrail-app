@@ -29,6 +29,24 @@ function fakeServer(pages: Array<{ events: ReturnType<typeof rpcEvent>[]; cursor
 }
 
 describe('indexAuditEventBatch cursor checkpoints', () => {
+  it.each(['att_ack', 'pay_ovr', 'pay_qry', 'pay_canc', 'ttl_set', 'pause_set', 'ast_set'])(
+    'indexes the %s event emitted by the contract',
+    async topic => {
+      const event = { ...rpcEvent(`event-${topic}`, 190_000), topic: [xdr.ScVal.scvSymbol(topic)] }
+      const { server } = fakeServer([{ events: [event], cursor: '' }])
+      let saved: unknown[] = []
+      const store = {
+        getCursor: vi.fn(async () => ({ lastLedger: 0, rpcCursor: null })),
+        savePage: vi.fn(async (_contractId: string, events: unknown[]) => { saved = events }),
+      }
+
+      await indexAuditEventBatch(server, 'CONTRACT', 200_000, store)
+
+      expect(saved).toHaveLength(1)
+      expect(saved[0]).toMatchObject({ type: topic })
+    },
+  )
+
   it('resumes a partial scan by RPC cursor and then starts after the completed ledger', async () => {
     let cursor: AuditIndexerCursor = { lastLedger: 0, rpcCursor: null }
     const store = {
