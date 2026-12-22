@@ -80,6 +80,16 @@ describe('check-env build gate', () => {
     expect(run(fixture(), { NEXT_PUBLIC_NETWORK_PASSPHRASE: '' }).status).toBe(1)
   })
 
+  it('rejects a CRON_SECRET shorter than 32 characters', () => {
+    const result = run(fixture(), { CRON_SECRET: 'changeme' })
+    expect(result.status).toBe(1)
+    expect(result.output).toMatch(/CRON_SECRET must be at least 32 characters/)
+  })
+
+  it('accepts a CRON_SECRET with at least 32 characters', () => {
+    expect(run(fixture(), { CRON_SECRET: 'a'.repeat(32) }).status).toBe(0)
+  })
+
   it('fails when .env.example stops documenting a public variable', () => {
     const result = run(fixture(DEPLOYMENT_ID, EXAMPLE.replace('NEXT_PUBLIC_RPC_URL=', 'RPC_URL=')))
     expect(result.status).toBe(1)
