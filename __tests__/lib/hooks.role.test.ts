@@ -9,7 +9,7 @@ vi.mock('@/lib/contract', () => ({
 vi.mock('@/lib/config', () => ({ isContractConfigured: true }))
 
 import * as api from '@/lib/contract'
-import { fetchRole } from '@/lib/hooks'
+import { clearRoleCache, fetchRole } from '@/lib/hooks'
 
 const WALLET = 'GAAZI4TCR3TY5OJHCTJC2A4QSY6CJWJH5IAJTGKIN2ER7LBNVKOCCWN7'
 const ADMIN = 'GBRPYHIL2CI3FNQ4BXLFMNDLFJUNPU2HY3ZMFSHONUCEOASW7QC7OX2H'
@@ -19,6 +19,7 @@ const mocked = vi.mocked(api)
 describe('fetchRole', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    clearRoleCache()
     mocked.getAdmin.mockResolvedValue(ADMIN)
   })
 
@@ -47,5 +48,17 @@ describe('fetchRole', () => {
     mocked.getVasp.mockResolvedValue({} as never)
     mocked.isVaspActive.mockResolvedValue(false)
     expect(await fetchRole(WALLET)).toBe('inactive-vasp')
+  })
+
+  it('fetches admin and VASP concurrently and reuses the role by address', async () => {
+    let finishAdmin!: (value: string) => void
+    mocked.getAdmin.mockReturnValue(new Promise(resolve => { finishAdmin = resolve }))
+    mocked.getVasp.mockResolvedValue(null)
+    const first = fetchRole(WALLET)
+    expect(mocked.getVasp).toHaveBeenCalledWith(WALLET)
+    finishAdmin(ADMIN)
+    expect(await first).toBe('viewer')
+    expect(await fetchRole(WALLET)).toBe('viewer')
+    expect(mocked.getAdmin).toHaveBeenCalledTimes(1)
   })
 })
