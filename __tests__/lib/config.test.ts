@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { Asset, Networks } from '@stellar/stellar-sdk'
-import { ASSETS, buildAssetOptions, explorerBaseFor, verifyAssetContracts } from '@/lib/config'
+import { ASSETS, buildAssetOptions, explorerBaseFor, isValidRpcUrl, verifyAssetContracts } from '@/lib/config'
 
 describe('explorerBaseFor', () => {
   it('links testnet to the testnet explorer', () => {
@@ -90,5 +90,25 @@ describe('verifyAssetContracts', () => {
     expect(ASSETS.every(a => a.available === false)).toBe(true)
 
     sdk.contract.Client.from = original
+  })
+})
+
+
+describe('isValidRpcUrl transport security', () => {
+  it('accepts HTTPS RPC endpoints', () => {
+    expect(isValidRpcUrl('https://rpc.example.com')).toBe(true)
+  })
+
+  it('accepts localhost HTTP only outside production', () => {
+    const previousNodeEnv = process.env.NODE_ENV
+    try {
+      process.env.NODE_ENV = 'development'
+      expect(isValidRpcUrl('http://localhost:8000')).toBe(true)
+      process.env.NODE_ENV = 'production'
+      expect(isValidRpcUrl('http://localhost:8000')).toBe(false)
+      expect(isValidRpcUrl('http://rpc.example.com')).toBe(false)
+    } finally {
+      process.env.NODE_ENV = previousNodeEnv
+    }
   })
 })
