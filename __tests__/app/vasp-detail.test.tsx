@@ -67,12 +67,15 @@ describe('VaspDetail', () => {
     expect(screen.queryByRole('button', { name: /Copy VASP encryption key/ })).toBeNull()
   })
 
-  it('shows a loading state and a not-found state', () => {
+  it('shows a loading state and distinguishes load errors from not-found', () => {
     mocks.state = { vasp: null, loading: true, error: null }
     const { rerender } = render(<VaspDetail address={ADDRESS} />)
     expect(screen.getByText('Loading from contract…')).toBeInTheDocument()
 
     mocks.state = { vasp: null, loading: false, error: 'RPC unavailable' }
+    rerender(<VaspDetail address={ADDRESS} />)
+    expect(screen.getByRole('alert')).toHaveTextContent(/Unable to load VASP/)
+    mocks.state = { vasp: null, loading: false, error: null }
     rerender(<VaspDetail address={ADDRESS} />)
     expect(screen.getByText(/not found/)).toBeInTheDocument()
   })

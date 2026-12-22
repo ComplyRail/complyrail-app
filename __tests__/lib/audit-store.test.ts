@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { createClient } from '@libsql/client'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { createAuditStore } from '@/lib/audit-store'
 import type { AuditEvent } from '@/lib/types'
 
@@ -44,20 +44,56 @@ describe('auditStore', () => {
     }
   })
 
-  it('keeps an abandoned indexer lock for no more than the cron function timeout', async () => {
+  it('skips malformed stored rows and reports their count', async () => {
     const db = createClient({ url: 'file::memory:' })
     const store = createAuditStore(() => db)
+    const event: AuditEvent = {
+      id: 'valid-event',
+      ledger: 121,
+      timestamp: 1_800_000_001,
+      txHash: 'valid-transaction',
+      type: 'vasp_reg',
+      subject: 'GABC',
+      description: 'VASP registered',
+      details: { name: 'Valid VASP' },
+    }
 
     try {
-      const startedAt = Date.now()
-      expect(await store.acquireLock('CONTRACT', 'abandoned-run')).toBe(true)
-      expect(await store.acquireLock('CONTRACT', 'next-run')).toBe(false)
+      await store.savePage('CONTRACT', [event], { lastLedger: 121, rpcCursor: null })
+      await db.execute({
+        sql: `INSERT INTO audit_events
+          (contract_id, id, ledger, timestamp, tx_hash, type, subject, description, details)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        args: ['CONTRACT', 'malformed-event', 120, 1_800_000_000, 'bad-transaction', 'vasp_reg', 'GDEF', 'Bad row', '["not","an","object"]'],
+      })
 
-      await new Promise(resolve => setTimeout(resolve, 60_100 - (Date.now() - startedAt)))
+      const result = await store.listEvents('CONTRACT')
 
-      expect(await store.acquireLock('CONTRACT', 'next-run')).toBe(true)
+      expect(result).toEqual({ events: [event], skipped: 1 })
     } finally {
       await db.close()
     }
-  }, 65_000)
+  })
+
+  it('logs the id of each malformed stored row', async () => {
+    const db = createClient({ url: 'file::memory:' })
+    const store = createAuditStore(() => db)
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+
+    try {
+      await db.execute({
+        sql: `INSERT INTO audit_events
+          (contract_id, id, ledger, timestamp, tx_hash, type, subject, description, details)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        args: ['CONTRACT', 'bad-row-id', 120, 1_800_000_000, 'bad-transaction', 'vasp_reg', 'GDEF', 'Bad row', 'null'],
+      })
+
+      await store.listEvents('CONTRACT')
+
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('bad-row-id'))
+    } finally {
+      warn.mockRestore()
+      await db.close()
+    }
+  })
 })

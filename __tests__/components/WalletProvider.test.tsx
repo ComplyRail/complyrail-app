@@ -14,6 +14,7 @@ const { kit, clearClientCache } = vi.hoisted(() => ({
     authModal: vi.fn(),
     signTransaction: vi.fn(),
     getNetwork: vi.fn(),
+    on: vi.fn(),
     selectedModule: { productId: 'freighter' },
   },
   clearClientCache: vi.fn(),
@@ -192,6 +193,25 @@ describe('WalletProvider', () => {
       expect(screen.getByTestId('address').textContent).toBe('none')
     })
   })
+
+  it('subscribes to wallet account changes and clears cached contract clients on a switch', async () => {
+    let onStateUpdate: ((event: { eventType: string; payload: { address?: string } }) => void) | undefined
+    kit.on.mockImplementation((_event, callback) => {
+      onStateUpdate = callback
+      return vi.fn()
+    })
+    saveSession()
+    renderProvider()
+    await waitFor(() => expect(screen.getByTestId('address').textContent).toBe(SAVED))
+
+    onStateUpdate?.({ eventType: 'STATE_UPDATE', payload: { address: OTHER } })
+
+    await waitFor(() => expect(screen.getByTestId('address').textContent).toBe(OTHER))
+    expect(screen.getByTestId('signer').textContent).toBe(OTHER)
+    expect(clearClientCache).toHaveBeenCalled()
+    expect(JSON.parse(localStorage.getItem(STORAGE_KEY)!)).toEqual({ walletId: 'freighter', address: OTHER })
+  })
+
 
   describe('transaction signing network validation', () => {
     it('checks the wallet network before signing on the configured network', async () => {
