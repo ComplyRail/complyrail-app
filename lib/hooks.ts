@@ -114,9 +114,13 @@ export function useLedgerClock(): LedgerClock {
   useEffect(() => {
     let cancelled = false
     const sync = () => {
+      const requestStartedAt = Date.now() / 1000
       api
         .getLedgerTime()
-        .then(t => !cancelled && setOffset(t - Date.now() / 1000))
+        .then(t => {
+          const responseEndedAt = Date.now() / 1000
+          return !cancelled && setOffset(t - (requestStartedAt + responseEndedAt) / 2)
+        })
         .catch(() => !cancelled && setOffset(null))
         .finally(() => !cancelled && setLoading(false))
     }
@@ -388,12 +392,35 @@ export function usePendingAdmin() {
 }
 
 /** Role of a wallet, derived from on-chain state. */
+const roleCache = new Map<string, Role>()
+const roleRequests = new Map<string, Promise<Role>>()
+
+export function clearRoleCache(address?: string) {
+  if (address) roleCache.delete(address)
+  else roleCache.clear()
+}
+
 export async function fetchRole(address?: string): Promise<Role> {
   if (!address) return 'viewer'
-  if ((await api.getAdmin()) === address) return 'admin'
-  const vasp = await api.getVasp(address)
-  if (!vasp) return 'viewer'
-  return (await api.isVaspActive(address)) ? 'vasp' : 'inactive-vasp'
+  const cached = roleCache.get(address)
+  if (cached) return cached
+  const pending = roleRequests.get(address)
+  if (pending) return pending
+  const request = (async () => {
+    const [admin, vasp] = await Promise.all([api.getAdmin(), api.getVasp(address)])
+    let role: Role
+    if (admin === address) role = 'admin'
+    else if (!vasp) role = 'viewer'
+    else role = (await api.isVaspActive(address)) ? 'vasp' : 'inactive-vasp'
+    roleCache.set(address, role)
+    return role
+  })()
+  roleRequests.set(address, request)
+  try {
+    return await request
+  } finally {
+    roleRequests.delete(address)
+  }
 }
 
 /**

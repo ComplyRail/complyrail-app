@@ -14,6 +14,7 @@ const { kit, clearClientCache } = vi.hoisted(() => ({
     authModal: vi.fn(),
     signTransaction: vi.fn(),
     getNetwork: vi.fn(),
+    on: vi.fn(),
     selectedModule: { productId: 'freighter' },
   },
   clearClientCache: vi.fn(),
@@ -158,6 +159,26 @@ describe('WalletProvider', () => {
     })
   })
 
+  it('discards a saved session whose last activity is older than 30 days', async () => {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({
+      walletId: 'freighter', address: SAVED, lastActiveAt: Date.now() - 31 * 24 * 60 * 60 * 1000,
+    }))
+    renderProvider()
+
+    await waitFor(() => expect(localStorage.getItem(STORAGE_KEY)).toBeNull())
+    expect(screen.getByTestId('address').textContent).toBe('none')
+    expect(kit.setWallet).not.toHaveBeenCalled()
+  })
+
+  it('keeps a saved session within the 30 day idle period', async () => {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({
+      walletId: 'freighter', address: SAVED, lastActiveAt: Date.now() - 29 * 24 * 60 * 60 * 1000,
+    }))
+    renderProvider()
+
+    await waitFor(() => expect(screen.getByTestId('address').textContent).toBe(SAVED))
+  })
+
   describe('connect', () => {
     it('shows the wallet address and builds a signer', async () => {
       renderProvider()
@@ -193,7 +214,37 @@ describe('WalletProvider', () => {
     })
   })
 
+  it('subscribes to wallet account changes and clears cached contract clients on a switch', async () => {
+    let onStateUpdate: ((event: { eventType: string; payload: { address?: string } }) => void) | undefined
+    kit.on.mockImplementation((_event, callback) => {
+      onStateUpdate = callback
+      return vi.fn()
+    })
+    saveSession()
+    renderProvider()
+    await waitFor(() => expect(screen.getByTestId('address').textContent).toBe(SAVED))
+
+    onStateUpdate?.({ eventType: 'STATE_UPDATE', payload: { address: OTHER } })
+
+    await waitFor(() => expect(screen.getByTestId('address').textContent).toBe(OTHER))
+    expect(screen.getByTestId('signer').textContent).toBe(OTHER)
+    expect(clearClientCache).toHaveBeenCalled()
+    expect(JSON.parse(localStorage.getItem(STORAGE_KEY)!)).toEqual({ walletId: 'freighter', address: OTHER })
+  })
+
+
   describe('transaction signing network validation', () => {
+    it('does not ask the wallet to sign a transaction with a crafted operation', async () => {
+      saveSession()
+      renderProvider()
+      await waitFor(() => expect(screen.getByTestId('signer').textContent).toBe(SAVED))
+
+      fireEvent.click(screen.getByRole('button', { name: 'Sign' }))
+
+      await waitFor(() => expect(screen.getByTestId('sign-error').textContent).toMatch(/unexpected transaction operation/i))
+      expect(kit.signTransaction).not.toHaveBeenCalled()
+    })
+
     it('checks the wallet network before signing on the configured network', async () => {
       saveSession()
       renderProvider()

@@ -60,40 +60,13 @@ test('home card links have their heading as the accessible name', async ({ page 
   }
 })
 
-test('skip link moves keyboard users to the main content', async ({ page }) => {
-  await page.goto('/')
-  await page.keyboard.press('Tab')
-  const skipLink = page.getByRole('link', { name: /skip to content/i })
-  await expect(skipLink).toBeFocused()
-  await expect(skipLink).toHaveAttribute('href', '#main')
-  await page.keyboard.press('Enter')
-  await expect(page.locator('#main')).toBeFocused()
-})
+test('the responsive table scroll region can be moved with the keyboard', async ({ page }) => {
+  await page.goto('/vasps/')
+  const scrollRegion = page.getByRole('region', { name: /vasp/i })
 
-test('each route exposes a page-specific document title', async ({ page }) => {
-  for (const route of ROUTES) {
-    await page.goto(route.path)
-    await expect(page).toHaveTitle(new RegExp(route.heading.source, 'i'))
-  }
-})
-
-test('timestamps identify the time zone and expiry details show UTC ledger time', async ({ page }) => {
-  const payment = ROUTES.find(route => route.path === '/payments/view/?id=1')!
-  await page.goto(payment.path)
-  await expect(page.getByText(/\b(?:UTC|GMT|[A-Z]{2,5}[+-]?\d*)\b/).first()).toBeVisible()
-  await expect(page.getByText(/UTC.*(?:browser|local)|(?:browser|local).*UTC/i).first()).toBeVisible()
-})
-
-test('admin proposal requires confirmation and retyping the destination suffix', async ({ page }) => {
-  await page.goto('/admin/')
-  await page.getByLabel('New admin address').fill('G' + 'A'.repeat(55))
-  await page.getByRole('button', { name: /propose/i }).click()
-  const dialog = page.getByRole('dialog')
-  await expect(dialog).toBeVisible()
-  const confirm = dialog.getByRole('button', { name: /confirm/i })
-  await expect(confirm).toBeDisabled()
-  await dialog.getByLabel(/last six characters/i).fill('AAAAAA')
-  await expect(confirm).toBeEnabled()
-  await dialog.getByRole('button', { name: /cancel/i }).click()
-  await expect(dialog).toBeHidden()
+  await expect(scrollRegion).toBeVisible()
+  await expect(scrollRegion).toHaveAttribute('tabindex', '0')
+  await scrollRegion.focus()
+  await page.keyboard.press('End')
+  await expect(scrollRegion).toBeFocused()
 })

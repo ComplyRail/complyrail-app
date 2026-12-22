@@ -24,6 +24,8 @@ const { mocks } = vi.hoisted(() => ({
     now: 500,
     payment: null as unknown,
     vaspActive: true,
+    clockSource: 'ledger' as 'ledger' | 'browser',
+    clockLoading: false,
   },
 }))
 
@@ -34,7 +36,7 @@ vi.mock('@/lib/config', () => ({
 }))
 vi.mock('@/lib/hooks', () => ({
   usePayment: () => ({ payment: mocks.payment, loading: false, error: null, reload: vi.fn() }),
-  useLedgerClock: () => ({ now: mocks.now, source: 'ledger', loading: false }),
+  useLedgerClock: () => ({ now: mocks.now, source: mocks.clockSource, loading: mocks.clockLoading }),
   useVasp: () => ({
     vasp: {
       address: BASE_PAYMENT.toVasp,
@@ -77,6 +79,8 @@ describe('PaymentDetail unavailable actions', () => {
     mocks.address = BASE_PAYMENT.toVasp
     mocks.now = 500
     mocks.vaspActive = true
+    mocks.clockSource = 'ledger'
+    mocks.clockLoading = false
     mocks.payment = { ...BASE_PAYMENT }
   })
 
@@ -135,5 +139,14 @@ describe('PaymentDetail unavailable actions', () => {
 
     expect(screen.getByRole('button', { name: 'Reclaim expired payment' })).toBeDisabled()
     expect(screen.getByTestId('reclaim-reason')).toHaveTextContent(CONTRACT_ERRORS[12])
+  })
+
+  it('disables expiry dependent actions when the clock falls back to the browser', () => {
+    mocks.address = BASE_PAYMENT.fromVasp
+    mocks.now = BASE_PAYMENT.expiresAt + 1
+    mocks.clockSource = 'browser'
+    render(<PaymentDetail id="7" />)
+
+    expect(screen.getByRole('button', { name: 'Reclaim expired payment' })).toBeDisabled()
   })
 })

@@ -37,6 +37,11 @@ describe('canonicalJson (RFC 8785)', () => {
     expect(() => canonicalJson(1n)).toThrow()
   })
 
+  it('omits undefined object properties and encodes undefined array entries as null', () => {
+    expect(canonicalJson({ present: 1, absent: undefined })).toBe('{"present":1}')
+    expect(canonicalJson([undefined, 1])).toBe('[null,1]')
+  })
+
   it('matches the published IVMS101 vector in docs/ivms-hashing.md', async () => {
     const payload = buildIvmsPayload({
       paymentId: '1', originatorName: 'Ada', originatorAccount: G1,
