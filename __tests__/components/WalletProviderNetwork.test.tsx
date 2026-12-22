@@ -55,4 +55,21 @@ describe('WalletProvider — network initialisation', () => {
       expect.objectContaining({ network: PUBLIC_PASSPHRASE }),
     )
   })
+
+  it('reads the connected wallet network after connect so the app can detect a mismatch', async () => {
+    kit.getNetwork.mockResolvedValue({
+      network: 'Testnet',
+      networkPassphrase: 'Test SDF Network ; September 2015',
+    })
+    render(
+      <WalletProvider>
+        <Probe />
+      </WalletProvider>,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'Connect' }))
+
+    await waitFor(() => expect(screen.getByTestId('address').textContent).not.toBe('none'))
+    expect(kit.getNetwork).toHaveBeenCalledTimes(1)
+  })
 })
