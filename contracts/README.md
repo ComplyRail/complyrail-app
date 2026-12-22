@@ -197,6 +197,15 @@ sha256sum deployed.wasm
 
 Both hashes should match `wasmHash` in `deployments/testnet.json`. CI builds the contract twice from a clean target directory on every change and fails if the two hashes differ.
 
+## Releases
+
+Pushing a `v*` tag publishes a GitHub release containing `complyrail.wasm`, its SHA-256 checksum (`complyrail.wasm.sha256`) and the GitHub build provenance bundle (`complyrail.wasm.provenance.jsonl`).
+
+```bash
+sha256sum -c complyrail.wasm.sha256
+gh attestation verify complyrail.wasm --repo ComplyRail/complyrail-app
+```
+
 If you change the toolchain or the CLI version, rebuild, confirm the hash, and update the pins in all three places above together. Also refresh `wasm-size-baseline.txt`.
 
 ## Deploy to testnet

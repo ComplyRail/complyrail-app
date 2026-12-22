@@ -3,10 +3,14 @@ name: Contracts
 on:
   push:
     branches: [main]
+    tags: ['v*']
     paths: ['contracts/**', 'packages/complyrail-client/**', '.github/workflows/contracts.yml']
   pull_request:
     branches: [main]
     paths: ['contracts/**', 'packages/complyrail-client/**', '.github/workflows/contracts.yml']
+
+permissions:
+  contents: read
 
 defaults:
   run:
@@ -15,6 +19,10 @@ defaults:
 jobs:
   test-and-build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.99.1
@@ -99,7 +107,59 @@ jobs:
         run: |
           npm install --legacy-peer-deps
           npx tsc --noEmit
+      - name: Generate WASM checksum
+        run: |
+          WASM=target/wasm32v1-none/release/complyrail.wasm
+          HASH=$(sha256sum "$WASM" | cut -d' ' -f1)
+          printf '%s  complyrail.wasm\n' "$HASH" > target/wasm32v1-none/release/complyrail.wasm.sha256
+      - name: Attest WASM build provenance
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: contracts/complyrail/target/wasm32v1-none/release/complyrail.wasm
       - uses: actions/upload-artifact@v4
         with:
           name: complyrail-wasm
-          path: contracts/complyrail/target/wasm32v1-none/release/complyrail.wasm
+          path: |
+            contracts/complyrail/target/wasm32v1-none/release/complyrail.wasm
+            contracts/complyrail/target/wasm32v1-none/release/complyrail.wasm.sha256
+
+  publish-release:
+    needs: test-and-build
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      attestations: read
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: complyrail-wasm
+          path: release
+      - name: Download build provenance bundle
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd release
+          gh attestation download complyrail.wasm --repo "$GITHUB_REPOSITORY"
+          BUNDLE="$(find . -maxdepth 1 -name '*.jsonl' -print -quit)"
+          if [ -z "$BUNDLE" ]; then
+            echo "::error::No build provenance bundle was downloaded"
+            exit 1
+          fi
+          mv "$BUNDLE" complyrail.wasm.provenance.jsonl
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release create "$TAG" \
+            release/complyrail.wasm \
+            release/complyrail.wasm.sha256 \
+            release/complyrail.wasm.provenance.jsonl \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "ComplyRail $TAG" \
+            --generate-notes
