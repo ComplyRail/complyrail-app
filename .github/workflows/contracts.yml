@@ -93,7 +93,7 @@ jobs:
           fi
       - uses: actions/setup-node@v4
         with:
-          node-version: '22'
+          node-version-file: '.nvmrc'
       - name: Type-check generated client
         working-directory: packages/complyrail-client
         run: |
