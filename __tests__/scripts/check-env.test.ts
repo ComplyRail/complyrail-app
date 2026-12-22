@@ -101,3 +101,26 @@ describe('check-env build gate', () => {
     ])
   })
 })
+
+
+describe('production server environment', () => {
+  it('reports missing server audit settings by name without exposing values', () => {
+    const result = run(fixture(), { NODE_ENV: 'production' })
+    expect(result.status).toBe(1)
+    expect(result.output).toContain('TURSO_DATABASE_URL')
+    expect(result.output).toContain('TURSO_AUTH_TOKEN')
+    expect(result.output).toContain('CRON_SECRET')
+    expect(result.output).not.toMatch(/secret-value|token-value/)
+  })
+
+  it('does not print configured server secret values', () => {
+    const result = run(fixture(), {
+      NODE_ENV: 'production',
+      TURSO_DATABASE_URL: 'libsql://private.example',
+      TURSO_AUTH_TOKEN: 'token-value',
+      CRON_SECRET: 'secret-value',
+    })
+    expect(result.output).not.toContain('token-value')
+    expect(result.output).not.toContain('secret-value')
+  })
+})
