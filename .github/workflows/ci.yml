@@ -3,10 +3,17 @@ name: CI
 on:
   push:
     branches: [main]
-    paths-ignore: ['contracts/**']
+    paths:
+      - '**'
+      - '!contracts/**'
+      # Read at build time by the dashboard, so changes must run dashboard CI.
+      - 'contracts/deployments/testnet.json'
   pull_request:
     branches: [main]
-    paths-ignore: ['contracts/**']
+    paths:
+      - '**'
+      - '!contracts/**'
+      - 'contracts/deployments/testnet.json'
 
 jobs:
   lint-and-type:
