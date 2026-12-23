@@ -1,0 +1,11 @@
+title = "ComplyRail secret scan"
+# Extend the bundled default rules instead of replacing them.
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Known false positives in the repository"
+# Test fixtures build a dummy key by repeating a hex alphabet
+# (`const KEY = '0123456789abcdef'.repeat(4)`); it is not a credential.
+regexTarget = "match"
+regexes = ['''0123456789abcdef''']
