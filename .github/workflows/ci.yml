@@ -16,6 +16,22 @@ on:
       - 'contracts/deployments/testnet.json'
 
 jobs:
+  secret-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install gitleaks
+        env:
+          GITLEAKS_VERSION: 8.24.3
+        run: |
+          curl -sSfL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" \
+            | sudo tar -xz -C /usr/local/bin gitleaks
+          gitleaks version
+      # Scans the checked-out tree (PR content included) with the repository
+      # allowlist; exits non-zero when a committed credential is found.
+      - name: Scan for committed secrets
+        run: gitleaks dir . --config .gitleaks.toml --redact --verbose
+
   lint-and-type:
     runs-on: ubuntu-latest
     steps:
