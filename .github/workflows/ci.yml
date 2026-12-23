@@ -3,10 +3,17 @@ name: CI
 on:
   push:
     branches: [main]
-    paths-ignore: ['contracts/**']
+    paths:
+      - '**'
+      - '!contracts/**'
+      # Read at build time by the dashboard, so changes must run dashboard CI.
+      - 'contracts/deployments/testnet.json'
   pull_request:
     branches: [main]
-    paths-ignore: ['contracts/**']
+    paths:
+      - '**'
+      - '!contracts/**'
+      - 'contracts/deployments/testnet.json'
 
 jobs:
   lint-and-type:
@@ -15,7 +22,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: '22'
+          node-version-file: '.nvmrc'
           cache: 'npm'
       - run: npm ci --legacy-peer-deps
       - run: npm run type-check
@@ -29,7 +36,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: '22'
+          node-version-file: '.nvmrc'
           cache: 'npm'
       - run: npm install --legacy-peer-deps
       - run: npm test -- --run
@@ -40,7 +47,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: '22'
+          node-version-file: '.nvmrc'
           cache: 'npm'
       - run: npm install --legacy-peer-deps
       - run: npm run build
@@ -52,7 +59,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: '22'
+          node-version-file: '.nvmrc'
           cache: 'npm'
       - run: npm install --legacy-peer-deps
       - name: Cache Playwright browsers
